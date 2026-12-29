@@ -243,9 +243,9 @@ elsewhere), `PS5_SDK`, `PS5_CRT1` (defaults to `$PS5_SDK/target/user/homebrew/li
 ## Credits & License
 
 - **License:** GPL-3.0-only (`LICENSE`).
-- `src/pkg_reader.h` is based on `pkg_reader.h` from
-  [PS5-Storage-Restore](https://github.com/…/PS5-Storage-Restore) (© NGÔ PHI PHƯƠNG x PSVIETHOA.COM,
-  GPL-3.0-only); the only change: zero-size metadata entries are skipped and duplicate names replaced.
+- `src/pkg_reader.h` is based on the `pkg_reader.h` from PS5-Storage-Restore
+  (© NGÔ PHI PHƯƠNG x PSVIETHOA.COM, GPL-3.0-only); the only changes: zero-size metadata
+  entries are skipped and duplicate names are replaced.
 - Built with the ps5-payload-dev SDK and SQLite.
 - Ideas/verification: ShadowMount+ (drkmor) and ps5upload for comparing genuine installer rows;
   thanks to the PS5 homebrew community.
