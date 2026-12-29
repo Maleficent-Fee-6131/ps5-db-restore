@@ -1,0 +1,152 @@
+# Database layout written by fpkg-db-restore
+
+All rows below follow the pattern of a genuine PS5 **M.2 package installation**
+(content on extended storage, `/mnt/ext1/user/app/<TITLE>/app.pkg`), verified on FW 14.42.
+`<T>` = title ID (e.g. `PPSA21567`), `cid` = `cid:scp:<conceptId as 16 hex digits>`,
+`now` = current UTC time formatted `YYYY-MM-DD HH:MM:SS.000`, `mtime` = `now + 2 s`.
+
+## `/system_data/priv/mms/app.db`
+
+### `tbl_contentinfo` (44 non-NULL columns)
+
+| column | value |
+|---|---|
+| titleId | `<T>` |
+| contentId | from param.json |
+| titleName | localized title (default language) |
+| metaDataPath | `/user/appmeta/<T>` |
+| lastAccessTime, promoteTime, installTime | `now` |
+| contentStatus | 0 |
+| contentLocation | **0** (M.2 package) |
+| sortPriority | 100 |
+| pathInfo, pathInfo2 | 0 |
+| lastAccessIndex | max(lastAccessIndex) + 3 |
+| dispLocation | 138 |
+| uninstallable | 1 |
+| size | file size of app.pkg |
+| viewCategory | `game` |
+| hddLocation, externalHddAppStatus | 0 |
+| mTime | `mtime` |
+| sizeOtherHdd | Σ ceil(appmeta file / 64 KiB) · 64 KiB + 64 KiB |
+| appFormatType | 1 |
+| categoryType | param `applicationCategoryType` (default 0) |
+| pprAttribute3, pprAttribute4 | param `attribute3` << 16, `attribute4` << 16 |
+| attributeInternal | 0 |
+| conceptId | param `conceptId` |
+| localConceptId | `cid` |
+| pprDeeplinkUri | `psgm:play?id=<T>` |
+| pprHubAppUri | `pshome:gamehub?titleId=<T>` |
+| platform, installStatus | 0, 0 |
+| icon0Info | `/user/appmeta/<T>/icon0.png?ts=<now>` |
+| pic0Info | `/user/appmeta/<T>/pic0.dds?ts=<now+1>` |
+| discStatus, isTitleDiscInserted, is3rdPartyVideoApp | 0 |
+| pprAgeLevel | JSON of param `ageLevel` |
+| appType, appinfoContentType, packageLocation | 1, 1, 1 |
+| primaryTitleSort | 197637 |
+| contentBadgeType | param `contentBadgeType` (default 1) |
+| AppInfoJson | 113-key JSON blob (see below) |
+
+All other columns (`ps4*`, `snd0Info`, `pic1Info`, `bg*`, `upgradePs5TitleIdList`) are NULL.
+
+### `tbl_conceptmetadata` (29 non-NULL columns)
+
+`localConceptId=cid`, `conceptId`, `conceptName=title`, `metaDataPath=/user/appmeta/<T>`,
+`lastAccessTime=now`, `lastAccessIndex=max+3`, `sortPriority=100`, `pathInfo=pathInfo2=0`,
+`dispLocation=138`, `totalSize=app.pkg size`, `hddLocation=1`, `externalHddAppStatus=1`,
+`contentLocation=1`, `installStatus=66049`, deeplink/hub like above, `icon0Info`/`pic0Info` like above,
+`minimumAge=0`, `spaceType=0`, `classicGamePlatform=0`, `scpDataStored=0`,
+`mergedOperationCapability=2`, `mergedContentsStatus=1`, `mergedPromoteTime=mergedInstallTime=now`,
+`mergedAppInfoContentType=2`, `ConceptInfoJson` (56-field JSON blob).
+
+### `tbl_iconinfo_<suffix>` (3 tables)
+
+One row per title in each of the 3 profile tables:
+titleId, titleName, localConceptId, conceptId, lastAccessTime=now,
+lastAccessIndex = max(table)+3, recentActivityDatePlayedOrInstalled=now, installedDate=now,
+installStatus=2, dispLocation=138, visible=1, externalLaunchFlag = 1 for the first (lowest) table, else 0,
+psNowFlag=0, deeplinkUri, hubAppUri, platform=0, appDrmType=5, betaFlag=0,
+contentBadgeType=param (default 1), isVr=0, primaryTitleSort=4295164933, discStatus=0,
+lastLaunchMethod=0, contentId, entEntitlement=0, entFreePsPlusContent=0, entActiveFlag=0, entHidden=0.
+All `lastPlayed*`, `playedTime*`, `utm*`, `glt*`, `ems*` columns are NULL (fresh install).
+
+### `tbl_concepticoninfo_<suffix>` (3 tables)
+
+localConceptId=cid, validFlag=1, conceptId, conceptName, lastAccessIndex (same counters as iconinfo),
+totalPlayedTime=0, primaryTitleId, primaryTitleName, primaryTitlePlatform=0,
+lastInteractedTime=now, dispLocation=1162, filterTypeEntitlement=0, totalEstimatedSize=0,
+promoteTime=now, psNowFlag=0, deeplinkUri, hubAppUri, metaDataPath, icon0Info, pic0Info,
+classicGamePlatform=0, minimumAge=0, genreFlags=0, spaceType=0.
+
+### `tbl_group_<suffix>` (MyHome)
+
+`itemId=<T>`, `groupName='MyHome'`, `type='title'`, `idx = max(idx)+1`, `lastModifiedDate=NULL`.
+The table is found by looking for the `tbl_group_*` table that contains `MyHome` rows.
+
+## `/system_data/priv/mms/appinfo.db`
+
+### `tbl_appinfo`
+
+- metaDataId `prior`, 3 rows:
+  - `#_access_index` = same value as `lastAccessIndex`
+  - `#_last_access_time` = `now`
+  - `_sort_priority` = 100
+- metaDataId `prior:internal:1`, **110 rows** = the 113 AppInfo keys minus the three above.
+  Text keys (`#_ctime`, `#_install_time`, `#_last_access_time*`, `#_mtime`, `#_promote_time`,
+  `AGE_LEVEL`, `CONTENT_ID`, `CONTENT_VERSION`, `DEEPLINK_URI`, `GAME_INTENT`, `HUBAPP_URI`,
+  `METADATA_ID`, `PUBTOOL_VERSION`, `SDK_VERSION`, `TITLE`, `TITLE_00..30` (no 10/11), `TITLE_ID`,
+  `_local_concept_id`, `_metadata_path`, `_org_path`, `_uninstall_recommend_atime`) are TEXT;
+  all other keys are INTEGER.
+
+Key AppInfo values: `APP_TYPE=1`, `_app_format_type=1`, `_contents_location=0`,
+`_m2_device_id=1`, `_metadata_path=/user/appmeta/<T>`, `_org_path=/mnt/ext1/user/app/<T>`,
+`_install_sub_status=1`, `_install_version=1459729233516429313`, `_primary_title_sort=197637`,
+`_large_pkg_type=0`, `_size=#_size_app_only=app.pkg size`, `_size_other_hdd=<computed>`,
+`sync_index=max+3`, `DISPLAYLOCATION=138`, `USER_DEFINED_PARAM_* = 0`, `PARENTAL_LEVEL` =
+`ageLevel.default`, `SYSTEM_VER_PPR` = hex `requiredSystemSoftwareVersion` as integer,
+`ATTRIBUTE*=param attribute*` (ATTRIBUTE3 shifted <<16), `DOWNLOAD_DATA_SIZE=param downloadDataSize`.
+
+### `tbl_conceptinfo`
+
+56 rows: `(local_concept_id=cid, metadata_id=NULL, key, val)` from the ConceptInfo fields
+(INTEGER for numeric fields, TEXT for strings such as `concept_name*`, `deeplink_uri`,
+`hubapp_uri`, `install_time`, `last_access_date`, `metadata_path`, `primary_title_id`,
+`promote_time`).
+
+## JSON blobs
+
+### `AppInfoJson` (113 keys)
+
+`#_access_index`, `#_access_index_1b651ec6/47/48` (new index, index-2, index-1, index),
+`#_contents_status=0`, `#_ctime`, `#_install_time`, `#_last_access_time`,
+`#_last_access_time_1b651ec6/47/48`, `#_mtime`, `#_promote_time`, `#_size`, `#_size_app_only`,
+`#exit_type=0`, `AGE_LEVEL`, `APP_TYPE`, `ATTRIBUTE`, `ATTRIBUTE2`, `ATTRIBUTE3`, `ATTRIBUTE4`,
+`ATTRIBUTE_EXE=0`, `ATTRIBUTE_INTERNAL=0`, `CATEGORY_TYPE`, `CONCEPT_ID`, `CONTENT_BADGE_TYPE`,
+`CONTENT_ID`, `CONTENT_VERSION`, `DEEPLINK_URI`, `DISPLAYLOCATION=138`, `DISP_LOCATION_1=0`,
+`DISP_LOCATION_2=0`, `DOWNLOAD_DATA_SIZE`, `DOWNLOAD_DATA_SIZE_2=0`, `GAME_INTENT`, `HUBAPP_URI`,
+`MASS_SIZE=0`, `METADATA_ID="prior:internal:1"`, `NOTICE_SCREEN_VERSION=0`, `PARENTAL_LEVEL`,
+`PUBTOOL_VERSION`, `SDK_VERSION`, `SERVICE_LAUNCH_BUTTON_KEY_CODE=0`, `SYSTEM_VER_PPR`, `TITLE`,
+`TITLE_00…TITLE_30` (except 10 and 11 = missing in the reference data), `TITLE_ID`,
+`USER_DEFINED_PARAM_1..4=0`, `_app_format_type=1`, `_contents_ext_type=0`, `_contents_location=0`,
+`_current_slot=0`, `_disable_live_detail=0`, `_external_hdd_app_status=0`, `_hdd_location=0`,
+`_install_status=0`, `_install_sub_status=1`, `_install_version`, `_is_need_calculation_size=0`,
+`_large_pkg_type=0`, `_local_concept_id`, `_m2_device_id=1`, `_metadata_path`,
+`_not_install_sub_status=0`, `_org_path`, `_path_changeinfo_info=0`,
+`_path_icon0_info=-8070450532247928832`, `_path_icon0_info_time_stamp`, `_path_info=0`,
+`_path_info_2=0`, `_path_pic0_info=-6917529027641081856`, `_path_pic0_info_time_stamp`,
+`_path_promotion0_info=0`, `_primary_title_sort=197637`, `_ps_platform=0`, `_size_other_hdd`,
+`_sort_priority=100`, `_uninstall_recommend_atime`, `_uninstallable=1`, `_view_category=0`,
+`sync_index`.
+
+### `ConceptInfoJson`
+
+`{"field_list":[…56 fields…],"mimeType":0,"mimeTypeFormatVersion":0,"parserId":0,"promoterFormatVersion":0}`
+
+Each field is `{"data":<value>,"key":"<name>","size":<8 or byte length>,"type":<0 int|2 string>}`.
+Field order: `concept_id`, `concept_name`, `concept_name_00…concept_name_09`,
+`concept_name_12…concept_name_30`, `content_type=2`, `contents_location=1`, `contents_status=1`,
+`deeplink_uri`, `display_location=138`, `external_hdd_app_status=1`, `hdd_location=1`,
+`hubapp_uri`, `install_status=66049`, `install_time`, `last_access_date`, `last_access_index`,
+`metadata_path`, `operation_capability=2`, `path_icon0_info=-8070450532247928832`,
+`path_icon0_info_time_stamp`, `path_info=0`, `path_info_2=0`,
+`path_pic0_info=-6917529027641081856`, `path_pic0_info_time_stamp`, `primary_title_id`,
+`promote_time`, `sort_priority=100`, `sync_index` (sync-1), `total_size`.
