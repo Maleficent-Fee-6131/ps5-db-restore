@@ -1,254 +1,268 @@
-# fpkg-db-restore
+# ps5-db-restore
 
-A PS5 payload that puts **fPKG games stored on M.2 extended storage back on the home screen**
-after `app.db` / `appinfo.db` lost their entries (e.g. after a database rebuild / "DB neu
-aufbauen"), **without re-downloading or reinstalling anything**.
+A PS5 payload that puts games back on the home screen after `app.db` / `appinfo.db` lost their
+entries (e.g. after a database rebuild), **without re-downloading or reinstalling anything**.
 
-It scans `/mnt/ext1/user/app/<TITLE>/app.pkg`, extracts the box metadata from the package
-header, and writes the exact database rows a genuine M.2 package installation has:
-`app.db` + `appinfo.db` entries in the **M.2 package pattern** (`contentLocation = 0`,
-`metaDataPath = /user/appmeta/<TITLE>`, appinfo slot `prior:internal:1`, …).
+On start it scans for **three kinds of game sources**, detects each title from its
+`param.json`, extracts the XMB metadata and writes the database rows matching that kind:
 
-> Tested on **PS5 firmware 14.42** with games installed as fPKG folders on the M.2 drive
-> (`/mnt/ext1/user/app/PPSA#####/app.pkg`). Other firmware versions may have a slightly
-> different table layout – backups are always written first.
+| source | where it is found | DB pattern written |
+|---|---|---|
+| **fPKG on M.2** | `/mnt/ext1/user/app/<TITLE>/app.pkg` | M.2 package pattern (`contentLocation=0`, `metaDataPath=/user/appmeta/<TITLE>`, appinfo slot `prior:internal:1`) |
+| **folder game** | any folder containing `sce_sys/param.json` + `eboot.bin` under the scan roots (`/mnt/ext1`, `/mnt/ext1/homebrew`, `/data/homebrew`, `/mnt/ext0`, `/mnt/usb0…7`, up to 2 subfolder levels) | folder pattern (`contentLocation=2`, `metaDataPath=/user/app/<TITLE>/sce_sys`, appinfo slot `prior:internal:0`) + staging in `/user/app/<TITLE>` + `mount.lnk` |
+| **exFAT image** | any `*.exfat` under the same roots (up to 2 subfolder levels, e.g. `/mnt/usb0/ROMS/*.exfat`) | read **directly from the image** (built-in read-only exFAT reader, no mounting), then folder pattern + `mount.lnk` / `mount_img.lnk` (ShadowMount+ layout) |
+
+Existing titles (already in `tbl_contentinfo`) are never modified. Both databases are backed up
+first; every change runs in a transaction and is checked with `PRAGMA integrity_check`.
+
+> **Verification status:** the M.2 fPKG path is the logic that was verified on hardware
+> (FW 14.42): rows are identical to a genuine M.2 package install and the restored title
+> (ASTRO BOT, `PPSA21567`) launched from the restored rows. The folder / exFAT-image paths are
+> implemented from the database rows and link formats of working reference installations
+> (ShadowMount+-registered folder/image titles and ps5upload-registered images) and from the
+> ShadowMount+ source (mount link format, FNV-1a runtime mount path), but were **not** run on a
+> console in this exact build. Every title is processed in its own transaction; a failure rolls
+> that title back and is logged, other titles are not affected. Keep the backups.
 
 ---
 
 ## What it can do
 
-- Restore missing `app.db` entries for **PS5 fPKG full games** in `/mnt/ext1/user/app/<TITLE>/app.pkg`:
-  - `tbl_contentinfo`, `tbl_conceptmetadata`
-  - `tbl_iconinfo_*` (3 profile tables), `tbl_concepticoninfo_*` (3 profile tables)
-  - `tbl_group_*` (MyHome row so the tile shows on the home screen)
-  - `AppInfoJson` and `ConceptInfoJson` blobs
-- Restore missing `appinfo.db` entries:
-  - `tbl_appinfo` (`prior` rows + `prior:internal:1` rows)
-  - `tbl_conceptinfo`
-- Extract the XMB metadata from the package header into:
-  - `/user/appmeta/<TITLE>/` – `param.json`, `playgo-scenario.json`, `icon0.png/dds`, `pic*.dds/png`, `snd0.at9`
-  - `/system_data/priv/appmeta/<TITLE>/` – `param.json`, `trophy2/*`, `uds/*`
-- Work **idempotently**: titles already present in `app.db` are skipped, never modified.
-- Automatically detect the per-console table suffixes (`tbl_iconinfo_0459611846`, …).
-- Back up `app.db` and `appinfo.db` to `/data/ps5upload/dbcopy/backup-fdbr-<epoch>/` before
-  changing anything, run each database change in a transaction and print
-  `PRAGMA integrity_check` results to the kernel log.
-- Optional allowlist: put title IDs (one per line) into
-  `/data/ps5upload/fpkg_db_restore_titles.txt` to restore only those titles.
+- **fPKG on M.2**: restore missing `app.db` + `appinfo.db` entries for PS5 full games at
+  `/mnt/ext1/user/app/<TITLE>/app.pkg` and extract `param.json`, icons, `playgo-scenario.json` etc.
+  into `/user/appmeta/<TITLE>/` and `/system_data/priv/appmeta/<TITLE>/`.
+- **folder games**: find folders with `sce_sys/param.json` + `eboot.bin` (any folder name, the
+  title id comes from `param.json`), stage the metadata files into `/user/app/<TITLE>/sce_sys/`,
+  `/user/app/<TITLE>/icon0.png`, `/user/appmeta/<TITLE>/`, `/system_data/priv/appmeta/<TITLE>/`,
+  write the folder-pattern DB rows and `/user/app/<TITLE>/mount.lnk` → source folder.
+- **exFAT images**: detect `*.exfat` files by their boot sector (`EXFAT   `), read `sce_sys/param.json`
+  and the metadata files inside the image with a minimal read-only exFAT driver (FAT chain, directory
+  entries, 64 KiB clusters and other cluster sizes), then stage them like a folder game and write
+  `mount.lnk` → `/mnt/shadowmnt/<name>_<fnv1a32(image path)>` and `mount_img.lnk` → image path
+  (exactly what ShadowMount+ writes, so its launch hook can mount the image on demand).
+- Idempotent: titles already in `app.db` are skipped and their files untouched.
+- Table names with per-console suffixes (`tbl_iconinfo_0459611846`, …) are discovered dynamically.
+- Backup of `app.db` and `appinfo.db` to `/data/ps5upload/dbcopy/backup-dbr-<epoch>/` before
+  anything is written; transactions + `PRAGMA integrity_check` per title; progress in the kernel
+  log with prefix `[DBR]`.
+- Optional allowlist: `/data/ps5upload/ps5_db_restore_titles.txt`, one title id per line
+  (`#` comments allowed). If the file exists and lists titles, only those are processed.
 
 ## What it cannot do
 
-- **No downloads, no copying, no unpacking.** The `app.pkg` must already be on the M.2 at
-  `/mnt/ext1/user/app/<TITLE>/app.pkg`. Data stays where it is.
-- **No exFAT images / folder games.** `.exfat` images and plain game folders (e.g. games on a
-  USB drive or under `/mnt/ext1/homebrew`) need a mounter/registrar like **ShadowMount+**;
-  this payload does not register them.
-- **No PS4 packages.** Only PS5 application content types (0x20 / 0x26) are handled; PS4
-  packages (0x1A/0x1B/0x1C/0x1E) are skipped.
-- **No standalone patch packages** (`gp`, patch flag `0x40100000` in the package header) and
-  **no DLC** (0x21). A patch without its base game cannot be launched; they are logged as skipped.
-- **No signature bypass, no PlayGo repair, no license handling.** To actually *launch* fPKGs
-  you still need a kernel patch such as kstuff (kernel RW / fake package support).
-- **Does not use Sony's installer API** (`sceAppInstUtil…`). That is on purpose: on FW 14.42
-  `AppInstallTitleDir` is gone and `AppInstallAll` re-registers *everything* staged under
-  `/user/app` — which can overwrite correctly restored M.2 package entries with folder-style
-  entries and break them ("corrupted" launch error). This payload writes the databases
-  directly instead.
-- **No automatic rollback.** If you want to undo a run, copy the backup files back (see below).
-- **Not for the internal SSD** (`/user/app`) – M.2 path `/mnt/ext1` is hard-coded.
-- No guarantee for other firmware versions / other table schemas.
-- `sizeOtherHdd` is an estimate (64 KiB block sum of the extracted appmeta files + one block),
-  good enough for display/storage statistics.
+- **No downloads, no copying of game data, no unpacking.** Everything stays where it is.
+  The `app.pkg` / folder / `.exfat` must already exist.
+- **No mounting.** fPKG titles need only a kernel patch (kstuff / kstuff-ng) to launch.
+  Folder and exFAT-image titles still need a mounter at launch time – **ShadowMount+** (or a
+  similar payload that honours `mount.lnk` / `mount_img.lnk`) must be running, because Sony's
+  launcher expects the title mounted at `/system_ex/app/<TITLE>`. This payload prepares the
+  database, staging folders and link files that ShadowMount+ uses.
+- **No PS4 packages, DLC, or standalone patch packages.** For fPKGs the CNT content type must be
+  `0x20`/`0x26` (PS5 application) and the patch bit `0x40100000` must not be set; everything else
+  (PS4 `0x1A…`, DLC `0x21`, patches `gp`) is logged and skipped.
+- **No `.ffpkg` / UFS / PFS images, no ZIP/RAR, no compressed images.** Only plain `.exfat`.
+- **No signature bypass, no license/PlayGo repair, no activation.** fPKG launching needs a
+  kernel patch; PSN content/entitlements are not touched.
+- **No automatic rollback.** Restore the backup files manually if needed.
+- **Not for internal SSD titles** (`/user/app` sources registered by Sony's installer are left
+  alone) and `/mnt/ext1` is assumed to be the M.2 mount point.
+- No guarantee for other firmware versions / table schemas. Column sets follow the FW 14.42
+  schema.
+- Folder/exFAT `size` is the summed file size of the source (estimate for storage statistics);
+  `pprAttribute3/4` use the `attribute3/4 << 16` convention of the verified fPKG rows.
+- Folder/exFAT entries use the same 113-key AppInfo / 56-field ConceptInfo layout as the verified
+  fPKG entries (Sony's own folder registration stores a smaller key subset; the superset is
+  accepted by the database and launcher on the tested firmware).
 
 ---
 
 ## Requirements
 
-1. **Jailbroken PS5** on a firmware that allows payload execution, with a payload loader
-   (e.g. Payload Manager `pldmgr`, `elfldr`).
-2. A **kernel patch for fPKG launching** (e.g. kstuff / kstuff-ng, tested with
-   `kstuff-ng 1.06.3` / `ElKerninoStuff 0.1.8`) – otherwise restored titles are listed but
-   will not start.
-3. **M.2 (extended) storage mounted at `/mnt/ext1`** with fPKG games at
-   `/mnt/ext1/user/app/<TITLE>/app.pkg` (plus the PlayGo files `app.pbm`, `app.json`, `app.xml`, `app.crc`).
-   The games must have been installed there before (valid `app.pkg` in M.2 layout).
-4. Write access via payload authid to `app.db` / `appinfo.db`
-   (`/system_data/priv/mms/`) and `/data` – payloads launched through a payload loader have this.
-5. Some free space under `/user/appmeta` / `/system_data` for the extracted metadata
-   (a few 10–100 MB per game).
-6. **No game running** while the payload runs (it retries database locks for 8 s, but an idle
-   console is safest).
-7. Optional: a directory `/data/ps5upload/dbcopy/` is created for backups (the payload
-   creates it with `mkdir -p`).
-
-It does **not** need the internet, doesn't uninstall anything and doesn't touch your save data.
+1. **Jailbroken PS5** with payload execution (payload loader such as Payload Manager `pldmgr` /
+   `elfldr` / ElNino+autoloader) on a firmware with a compatible schema – tested target **FW 14.42**.
+2. **Kernel patch** for fPKG launching (`kstuff` / `kstuff-ng`, tested with
+   `kstuff-ng 1.06.3` / `ElKerninoStuff 0.1.8`).
+3. **For folder and exFAT-image titles:** a mounter that handles `/user/app/<TITLE>/mount.lnk`
+   (and `mount_img.lnk` for images) – e.g. **ShadowMount+** – running in the background. Its
+   default scan roots cover `/mnt/ext1`, `/mnt/ext1/homebrew`, `/data/homebrew`, `/mnt/ext0`,
+   `/mnt/usb0…7` (top level). Images/folders deeper than those roots need a scan path / manual
+   source in the mounter once so it remounts them (or call the payload and start the title while
+   the mounter hook is active – it also reads `mount.lnk`/`mount_img.lnk`).
+4. **Game data already present**:
+   - fPKGs: `/mnt/ext1/user/app/<TITLE>/app.pkg` (plus PlayGo files `app.pbm/app.json/app.xml/app.crc`)
+   - folders: `…/sce_sys/param.json`, `…/sce_sys/` metadata, `…/eboot.bin`
+   - images: `.exfat` with `sce_sys/param.json` at the image root and `eboot.bin`
+5. Payload authid (the payload elevates itself to `0x4800000000000006` like other payloads) so
+   `/system_data/priv/mms/app.db`, `appinfo.db`, `/user/appmeta`, `/user/app`, `/data` are writable.
+6. No game running while it runs (database busy timeout is 8 s; run it idle).
+7. Free space for extracted metadata (~10–100 MB per title) under `/user` and `/system_data`,
+   and a writable `/data/ps5upload/dbcopy/` (created if missing).
+8. exFAT images: plain exFAT (not compressed, not PFS/UFS), metadata files ≤ 64 MB each.
 
 ---
 
 ## Usage
 
-1. Copy `dist/fpkg_db_restore.elf` to the console with your payload loader
-   (Payload Manager upload / web UI / `nc` etc.).
-2. (Optional) Restrict to certain titles:
-   ```
-   /data/ps5upload/fpkg_db_restore_titles.txt
-   PPSA21567
-   PPSA02100
-   ```
-   One title ID per line; `#` comments and empty lines are ignored. Delete the file to process all.
-3. Load/run the payload. Watch the kernel log – every step is logged with `[FDBR]`:
-   ```
-   [FDBR] fpkg-db-restore by ps5-fpkg-db-restore: scanning /mnt/ext1/user/app
-   [FDBR] backup -> /data/ps5upload/dbcopy/backup-fdbr-1798578366
-   [FDBR] schema: icon=tbl_iconinfo_0459611846,tbl_iconinfo_0459611847,tbl_iconinfo_0459611848 group=tbl_group_0459611846
-   [FDBR] PPSA01325: skip patch package (gp) - no base game
-   [FDBR] PPSA90505: already registered - skipped
-   [FDBR] PPSA21567: extracted 11 appmeta files (sizeOtherHdd=48037888)
-   [FDBR] PPSA21567: app.db ok (integrity=ok)
-   [FDBR] PPSA21567: appinfo.db ok (integrity=ok) - RESTORED
-   ...
-   [FDBR] done: scanned=38 restored=1 skipped=37 failed=0 (backup: /data/ps5upload/dbcopy/backup-fdbr-1798578366)
-   ```
-4. Restart the Shell UI or reboot (or simply open the Game Library) so the home screen picks up
-   the restored rows. The games then appear like a normal M.2 package install:
+1. Put `dist/ps5_db_restore.elf` on the console and run it with your payload loader.
+2. Optionally create `/data/ps5upload/ps5_db_restore_titles.txt` with title ids to limit the run.
+3. Read the log (`dmesg`/klog, prefix `[DBR]`):
 
-Verified on FW 14.42: restored ASTRO BOT (`PPSA21567`) from `app.pkg`, DB rows identical to the
-ones previously written by the offline generator (fresh-install state), launch via
-`sceSystemServiceLaunchApp` succeeds (`createApp`, `/app0/eboot.bin` native, `GAME RUNNING`).
-Other titles restored the same way and tested on hardware: Stray, DuckTales, etc.
+```
+[DBR] ps5-db-restore: scanning /mnt/ext1/user/app + folders + .exfat images
+[DBR] backup -> /data/ps5upload/dbcopy/backup-dbr-1798578366
+[DBR] schema: icon=tbl_iconinfo_0459611846,tbl_iconinfo_0459611847,tbl_iconinfo_0459611848 group=tbl_group_0459611846
+[DBR] PPSA01325: skip patch package (gp) - no base game
+[DBR] PPSA90505: already registered - skipped
+[DBR] PPSA21567: extracted 11 metadata files (sizeOtherHdd=48037888)
+[DBR] PPSA21567: RESTORED (m2-pkg) db=ok/ok
+...
+[DBR] PPSA01289: already registered - skipped (image /mnt/ext1/[SPSX]-Sackboy…exfat)
+[DBR] PPSA16527: staged 9 metadata files from folder
+[DBR] PPSA16527: RESTORED (folder) db=ok/ok
+[DBR] PPSA16527: mount.lnk -> source folder
+...
+[DBR] done: restored=1 skipped=6 failed=0 (backup: …)
+```
+
+4. Restart the Shell UI or reboot (or open the Game Library) so the tiles appear.
+5. Folder / image titles: start them with ShadowMount+ active (see Requirements 3).
 
 ### Undo
 
-Backups are plain copies of both databases:
-
-```
-/data/ps5upload/dbcopy/backup-fdbr-<epoch>/app.db
-/data/ps5upload/dbcopy/backup-fdbr-<epoch>/appinfo.db
-```
-
-To undo, stop the shell/db writers (or use a small payload to copy them back over
-`/system_data/priv/mms/app.db` and `/system_data/priv/mms/appinfo.db`) and reboot.
+Copy the two files from `/data/ps5upload/dbcopy/backup-dbr-<epoch>/` back over
+`/system_data/priv/mms/app.db` and `appinfo.db` (e.g. with a small payload), then reboot.
 
 ---
 
 ## How it works
 
-For every directory `/mnt/ext1/user/app/PPSA#####` containing a non-empty `app.pkg`:
+### 1. fPKG on M.2 (verified on hardware)
 
-1. **Package header parse** (`src/pkg_reader.h`, derived from PS5-Storage-Restore's FIH/CNT reader):
-   reads the FIH header at 0, the CNT header at offset from `0x58`, the entry table and the name
-   table, and collects only safe, plaintext metadata entries: `param.json`,
-   `playgo-scenario.json`, `playgo-*.dat`, `*.png`, `*.dds`, `*.at9`, `trophy2/*.ucp`, `uds/*.ucp`, …
-   Zero-size entries (seen in some fPKGs) are skipped, duplicates replaced.
-2. **Kind check:** the CNT header field at `0x74` (big endian) must be `0x20` or `0x26`
-   (PS5 application); the flags at `0x78` must not contain `0x40100000` (patch bits) → otherwise
-   the title is skipped with a log line. This keeps PS4 packages, DLC and standalone patch
-   packages out.
-3. **Identity:** `param.json` is read from the package (bounded, ≤ 2 MB) and parsed with the tiny
-   JSON parser in `src/mini_json.h`. Needed values: `titleId` (must match the folder name),
-   `contentId`, `contentVersion`, `conceptId`, `attribute*`, `downloadDataSize`,
-   `applicationCategoryType`, `contentBadgeType`, `ageLevel`, `gameIntent`, `pubtools.toolVersion`,
-   `sdkVersion`, `requiredSystemSoftwareVersion`, `localizedParameters` (title names per language).
-4. **Already registered?** `SELECT count(*) FROM tbl_contentinfo WHERE titleId=?` – if > 0 the
-   title is skipped and its files are not touched.
-5. **Metadata files:** top-level appmeta items go to `/user/appmeta/<TITLE>/`, system meta items
-   (`param.json`, `trophy2/…`, `uds/…`) to `/system_data/priv/appmeta/<TITLE>/`.
-   `sizeOtherHdd` = sum of 64 KiB-rounded appmeta file sizes + 64 KiB.
-6. **Value calculation** (same as a genuine M.2 install):
-   - `localConceptId = "cid:scp:" + %016x(conceptId)`
-   - `pprAttribute3 = attribute3 << 16`, `pprAttribute4 = attribute4 << 16`
-   - `deeplinkUri = psgm:play?id=<TITLE>`, `hubAppUri = pshome:gamehub?titleId=<TITLE>`
-   - `icon0Info = /user/appmeta/<TITLE>/icon0.png?ts=<now>`, `pic0Info = .../pic0.dds?ts=<now+1>`
-   - timestamps `now` / `now+2s` (UTC, format `YYYY-MM-DD HH:MM:SS.000`)
-   - `AppInfoJson`: 113 keys built from the values above (title names for 29 languages in
-     `TITLE_00…TITLE_30` except `TITLE_10/11`, M.2 location fields `_m2_device_id=1`,
-     `_org_path=/mnt/ext1/user/app/<TITLE>`, `_contents_location=0`, `METADATA_ID=prior:internal:1`, …)
-   - `ConceptInfoJson`: `field_list` with 56 entries (`concept_id`, `concept_name`,
-     `concept_name_XX`, `contents_location=1`, `metadata_path=/user/appmeta/<TITLE>`, …)
-7. **app.db transaction** (schema discovered at start):
-   - counters: `lastAccessIndex = max+3` (+1/+2 for the three profile columns),
-     per-table icon index `max+3`, MyHome `idx = max+1`
-   - removes any stale rows of this title (none in normal operation), inserts into
-     `tbl_contentinfo` (44 columns, contentLocation 0, metaDataPath `/user/appmeta/<TITLE>`,
-     packageLocation 1, pprAgeLevel = JSON of `ageLevel`, AppInfoJson),
-     `tbl_conceptmetadata` (contentLocation 1, mergedOperationCapability 2, …),
-     the 3 `tbl_iconinfo_*` (installStatus 2, visible 1, externalLaunchFlag 1/0/0, appDrmType 5,
-     primaryTitleSort 4295164933) and 3 `tbl_concepticoninfo_*` (dispLocation 1162) tables and
-     the MyHome row (`groupName='MyHome'`, `type='title'`).
-   - `COMMIT` then `PRAGMA integrity_check`.
-8. **appinfo.db transaction:**
-   - `sync_index = max(cast(val as int)) + 3`, concept `sync_index = sync_index - 1`
-   - `tbl_appinfo`: 3 `prior` rows (`#_access_index`, `#_last_access_time`, `_sort_priority=100`)
-     and 110 `prior:internal:1` rows (all AppInfo keys except the three prior ones, typed:
-     text vs integer exactly like Sony stores them)
-   - `tbl_conceptinfo`: 56 rows (from the ConceptInfo field list; `metadata_id` NULL; strings
-     and integers typed by type 2 / 0 of the field)
-   - `COMMIT` then `PRAGMA integrity_check`.
+For each `/mnt/ext1/user/app/PPSA#####` with `app.pkg`:
 
-All SQL is built with `sqlite3_mprintf` (`%Q` escaping) so apostrophes and UTF-8 in titles
-(`Marvel's Wolverine`, `ELDEN RING™`, `Ghost of Yōtei`) are safe. Table names are read from
-`sqlite_master` (`tbl_iconinfo_%`, `tbl_concepticoninfo_%`, `tbl_group_%` with `MyHome` rows),
-never hard-coded.
+1. Parse the FIH header at 0 → CNT header at `LE64(0x58)` → entry table + name table
+   (`src/pkg_reader.h`, from PS5-Storage-Restore; zero-size entries skipped). Only plaintext
+   metadata entries are collected (`param.json`, `playgo-scenario.json`, `*.png/dds/at9`,
+   `trophy2/*.ucp`, `uds/*.ucp`).
+2. CNT header `content_type` at `0x74` (BE) must be `0x20`/`0x26`; flags at `0x78` must not
+   contain `0x40100000` (patch) → otherwise skipped. This filters PS4 packages, DLC and gp patches.
+3. Read `param.json` (≤ 2 MB) from the package with the tiny JSON parser in `src/mini_json.h`.
+4. Skip if `titleId` already in `tbl_contentinfo`.
+5. Write metadata files to `/user/appmeta/<T>/` (top-level appmeta items) and
+   `/system_data/priv/appmeta/<T>/` (`param.json`, `trophy2/…`, `uds/…`).
+   `sizeOtherHdd = Σ ceil(file/64 KiB)·64 KiB + 64 KiB`.
+6. Compute values (see `docs/db-layout.md`) and insert inside transactions:
+   - **app.db**: `tbl_contentinfo` (`contentLocation=0`, `metaDataPath=/user/appmeta/<T>`,
+     `packageLocation=1`, `AppInfoJson`), `tbl_conceptmetadata` (`contentLocation=1`,
+     `ConceptInfoJson`), 3× `tbl_iconinfo_*` (`externalLaunchFlag` 1/0/0), 3× `tbl_concepticoninfo_*`,
+     MyHome row in `tbl_group_*`.
+   - **appinfo.db**: `tbl_appinfo` 3 `prior` rows + 110 `prior:internal:1` rows =
+     113-key AppInfo set minus the 3 prior keys; `tbl_conceptinfo` 56 rows.
+   - Counters: `lastAccessIndex = max+3` (+1/+2 for the three profile columns), per-table icon
+     counter `max+3`, `sync_index = max+3` (concept = −1), MyHome `idx = max+1`.
+   - Commits, then `PRAGMA integrity_check` on both databases.
 
-### Why these values?
+These are the exact rows a genuine M.2 package installation has. The critical difference to a
+broken hand-built entry:
 
-They were derived from a **genuine M.2 fPKG installation** (Sony's own installer created the rows)
-and compared field-by-field against working and non-working hand-built entries. The key
-difference between a launchable and a broken hand-built entry is the *M.2 package pattern*:
-
-| table / field | folder game (internal) | broken mix | M.2 package (this tool) |
+| table / field | folder game | broken mix | M.2 package (this tool) |
 |---|---|---|---|
 | `tbl_contentinfo.contentLocation` | 2 | 2 | **0** |
 | `tbl_contentinfo.metaDataPath` | `/user/app/<id>/sce_sys` | mix | **`/user/appmeta/<id>`** |
 | `tbl_conceptmetadata.contentLocation` | 4 | 4 | **1** |
-| `tbl_appinfo` metaDataId | `prior:internal:0` | `prior:internal:1` w/ wrong data | **`prior:internal:1`** |
+| `tbl_appinfo` metaDataId | `prior:internal:0` | `prior:internal:1` + wrong data | **`prior:internal:1`** |
 | appinfo `_org_path` / `_m2_device_id` | `/user/app/<id>` / 0 | M.2 path / 1 | **`/mnt/ext1/user/app/<id>` / 1** |
 | appinfo `_contents_location` | 2 | 2 | **0** |
 
-The mixed state made `SceLncService` reject launches with `0x80940033` ("`m_is_pkg` value is
-false"). With the pattern above, Sony's launcher mounts the PlayGo package from the M.2 and
-starts `eboot.bin` directly.
+A mixed state makes `SceLncService` refuse the launch with `0x80940033` (`m_is_pkg` false).
+
+### 2. Folder games and exFAT images
+
+Detection:
+
+- **Folders**: scan roots `/mnt/ext1`, `/mnt/ext1/homebrew`, `/mnt/ext1/etaHEN/games`,
+  `/data/homebrew`, `/data/etaHEN/games`, `/mnt/ext0`, `/mnt/ext0/homebrew`,
+  `/mnt/ext0/etaHEN/games`, `/mnt/usb0…7` – up to two subfolder levels. A directory is a game if
+  `sce_sys/param.json` and a non-empty `eboot.bin` exist. The title id is read from `param.json`
+  (the folder name does not matter).
+- **Images**: regular files ending in `.exfat` in the same roots (up to 2 levels). The image is
+  opened read-only; boot sector check `EXFAT   ` at offset 3; `bytes_per_sector_shift` (108),
+  `sectors_per_cluster_shift` (109), FAT offset/length (80/84), cluster heap offset (88),
+  cluster count (92), root cluster (96).
+
+For an image the minimal exFAT driver walks directory entries (`0x85` file, `0xC0` stream
+extension → first cluster / data length / NoFatChain flag, `0xC1` file name), follows FAT chains
+and reads files cluster-wise. It looks for `sce_sys` in the image root, reads
+`sce_sys/param.json`, and extracts the metadata files (`param.json`, `playgo-scenario.json`,
+`*.png`, `*.dds`, `*.at9`, `sce_sys/trophy2/*.ucp`, `sce_sys/uds/*.ucp`). It never mounts or writes
+the image.
+
+Staging (both kinds):
+
+- `/user/app/<T>/sce_sys/` – metadata files (param.json, playgo-scenario.json, icons, pics, snd0)
+- `/user/app/<T>/icon0.png` – copy of the icon
+- `/user/appmeta/<T>/` – same metadata files
+- `/system_data/priv/appmeta/<T>/` – `param.json`, `trophy2/…`, `uds/…`
+- `/user/app/<T>/mount.lnk` – folder game: source folder path;
+  image: `/mnt/shadowmnt/<image base name, ≤ 63 chars>_<fnv1a32(image path) %08x>` (ShadowMount+
+  runtime mount point, same FNV-1a 32 bit hash ShadowMount+ uses)
+- `/user/app/<T>/mount_img.lnk` – image path (only for images; ShadowMount+ image chain format)
+
+Database rows (folder pattern):
+
+- `tbl_contentinfo`: `contentLocation=2`, `metaDataPath=/user/app/<T>/sce_sys`,
+  `icon0Info=/user/app/<T>/sce_sys/icon0.png?ts=…`, `pic0Info=…/pic0.dds?ts=…`, `sizeOtherHdd=0`,
+  `size = summed file size of the folder (image: of all files in the image)`, `AppInfoJson`
+- `tbl_conceptmetadata`: `contentLocation=4`, same metadata path, `ConceptInfoJson` with
+  `contents_location=4`
+- 3× `tbl_iconinfo_*` (`externalLaunchFlag=0`), 3× `tbl_concepticoninfo_*`, MyHome row
+- `tbl_appinfo`: 3 `prior` rows + 110 `prior:internal:0` rows with `_org_path=/user/app/<T>`,
+  `_m2_device_id=0`, `_contents_location=2`, `_metadata_path=/user/app/<T>/sce_sys`,
+  `_size_other_hdd=0`; `tbl_conceptinfo` as above.
+
+A title is restored from only one source. Because fPKGs are scanned first, an M.2 fPKG wins over
+a folder/image with the same title id; everything already in `app.db` is skipped.
+
+### Why not Sony's installer API?
+
+On FW 14.42 `AppInstallTitleDir` is gone; tools that use Sony's installer fall back to
+`AppInstallAll`, which re-registers *everything* staged under `/user/app/` and can overwrite
+correct M.2 package entries with folder-style ones (leading to "corrupted" launch errors). This
+payload never calls Sony's installer; it writes the databases directly.
 
 ---
 
 ## Files
 
 ```
-src/fpkg_db_restore.c   payload source (scan, extract, SQL, backups, allowlist)
-src/pkg_reader.h        FIH/CNT package header reader (from PS5-Storage-Restore, GPL-3.0, adapted)
+src/ps5_db_restore.c    payload source (scan, exFAT reader, JSON, SQL, backups, allowlist)
+src/pkg_reader.h        FIH/CNT package header reader (PS5-Storage-Restore, GPL-3.0, adapted)
 src/mini_json.h         minimal JSON parser/serializer + string buffer
-dist/fpkg_db_restore.elf  prebuilt payload (FW 14.42)
+dist/ps5_db_restore.elf prebuilt payload
 build.py / Makefile     build scripts
-docs/db-layout.md       row/column summary of the databases touched
+docs/db-layout.md       tables, columns, JSON blobs written
 ```
 
 ## Building
 
-Requirements:
-
-- [LLVM](https://llvm.org/) (`clang` + `ld.lld`)
-- the **ps5-payload-dev** SDK (`ps5-payload-sdk`, contains `target/`, `ldscripts/` and
-  `libsqlite3.a`; target `x86_64-sie-ps5`), including a `crt1.o` for your firmware
-  (the prebuilt payload uses one built for FW 14.42)
+Requirements: LLVM (`clang`, `ld.lld`) and the **ps5-payload-dev** SDK (`ps5-payload-sdk`, target
+`x86_64-sie-ps5`, with `libsqlite3.a`) including a `crt1.o` for your firmware (the prebuilt ELF
+was built with a FW 14.42-compatible `crt1.o`).
 
 ```bash
-python build.py
+python build.py        # env: LLVM_BIN, PS5_SDK, PS5_CRT1
 # or
 make PS5_SDK=/path/to/ps5-payload-sdk PS5_CRT1=/path/to/crt1.o
 ```
-
-Environment variables: `LLVM_BIN` (default `C:\Program Files\LLVM\bin` on Windows, `/usr/bin`
-elsewhere), `PS5_SDK`, `PS5_CRT1` (defaults to `$PS5_SDK/target/user/homebrew/lib/crt1.o`).
 
 ## Credits & License
 
 - **License:** GPL-3.0-only (`LICENSE`).
 - `src/pkg_reader.h` is based on the `pkg_reader.h` from PS5-Storage-Restore
-  (© NGÔ PHI PHƯƠNG x PSVIETHOA.COM, GPL-3.0-only); the only changes: zero-size metadata
-  entries are skipped and duplicate names are replaced.
+  (© NGÔ PHI PHƯƠNG x PSVIETHOA.COM, GPL-3.0-only); changes: zero-size entries are skipped and
+  duplicate names replaced.
+- Mount link formats and the `/mnt/shadowmnt/<name>_<fnv1a32>` naming follow **ShadowMount+**
+  (drkmor, GPL-3.0) so restored folder/image titles are picked up by it.
 - Built with the ps5-payload-dev SDK and SQLite.
-- Ideas/verification: ShadowMount+ (drkmor) and ps5upload for comparing genuine installer rows;
-  thanks to the PS5 homebrew community.
 
-*Use at your own risk. This tool modifies system databases – keep the backups, and don't run it
-on a console you cannot recover with a payload loader.*
+*Use at your own risk. This tool modifies system databases – keep the backups.*

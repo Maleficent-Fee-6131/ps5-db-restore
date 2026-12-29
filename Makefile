@@ -1,4 +1,4 @@
-# Build fpkg_db_restore.elf with LLVM + ps5-payload-dev SDK.
+# Build ps5_db_restore.elf with LLVM + ps5-payload-dev SDK.
 # Usage: make PS5_SDK=/path/to/ps5-payload-sdk [PS5_CRT1=/path/to/crt1.o]
 
 LLVM_BIN ?= /usr/bin
@@ -7,8 +7,8 @@ LD       ?= $(LLVM_BIN)/ld.lld
 PS5_SDK  ?= $(error set PS5_SDK to the ps5-payload-dev sdk root)
 PS5_CRT1 ?= $(PS5_SDK)/target/user/homebrew/lib/crt1.o
 
-OUT = dist/fpkg_db_restore.elf
-OBJ = dist/fpkg_db_restore.o
+OUT = dist/ps5_db_restore.elf
+OBJ = dist/ps5_db_restore.o
 
 CFLAGS = --no-default-config --target=x86_64-sie-ps5 \
   -fvisibility-nodllstorageclass=default \
@@ -23,9 +23,9 @@ LIBS = -lc -lkernel_sys -lSceLibcInternal -lsqlite3 -lm
 
 all: $(OUT)
 
-$(OUT): src/fpkg_db_restore.c src/pkg_reader.h src/mini_json.h
+$(OUT): src/ps5_db_restore.c src/pkg_reader.h src/mini_json.h
 	mkdir -p dist
-	$(CLANG) $(CFLAGS) -c src/fpkg_db_restore.c -o $(OBJ)
+	$(CLANG) $(CFLAGS) -c src/ps5_db_restore.c -o $(OBJ)
 	$(LD) $(LDFLAGS) -o $(OUT) $(PS5_CRT1) $(OBJ) $(LIBS)
 	@ls -l $(OUT)
 

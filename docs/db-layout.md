@@ -1,4 +1,7 @@
-# Database layout written by fpkg-db-restore
+# Database layout written by ps5-db-restore
+
+The tables/columns below describe the **M.2 fPKG package pattern** first; the differences for the
+**folder / exFAT-image pattern** are listed at the end.
 
 All rows below follow the pattern of a genuine PS5 **M.2 package installation**
 (content on extended storage, `/mnt/ext1/user/app/<TITLE>/app.pkg`), verified on FW 14.42.
@@ -150,3 +153,45 @@ Field order: `concept_id`, `concept_name`, `concept_name_00…concept_name_09`,
 `path_icon0_info_time_stamp`, `path_info=0`, `path_info_2=0`,
 `path_pic0_info=-6917529027641081856`, `path_pic0_info_time_stamp`, `primary_title_id`,
 `promote_time`, `sort_priority=100`, `sync_index` (sync-1), `total_size`.
+
+---
+
+## Folder / exFAT-image pattern (differences)
+
+Used for folder games (`<dir>/sce_sys/param.json` + `eboot.bin`) and `.exfat` images. Same
+columns/keys as above except:
+
+| place | M.2 fPKG | folder / image |
+|---|---|---|
+| `tbl_contentinfo.contentLocation` | 0 | **2** |
+| `tbl_contentinfo.metaDataPath` | `/user/appmeta/<T>` | **`/user/app/<T>/sce_sys`** |
+| `tbl_contentinfo.icon0Info` | `/user/appmeta/<T>/icon0.png?ts=…` | **`/user/app/<T>/sce_sys/icon0.png?ts=…`** |
+| `tbl_contentinfo.pic0Info` | `/user/appmeta/<T>/pic0.dds?ts=…` | **`/user/app/<T>/sce_sys/pic0.dds?ts=…`** |
+| `tbl_contentinfo.sizeOtherHdd` | computed | **0** |
+| `tbl_contentinfo.size` | app.pkg size | summed file size of the folder / image |
+| `tbl_conceptmetadata.contentLocation` | 1 | **4** |
+| `tbl_conceptmetadata.metaDataPath`, `icon0Info`, `pic0Info` | like M.2 | folder paths like above |
+| `tbl_conceptmetadata.totalSize` | app.pkg size | summed size |
+| `tbl_iconinfo_*` `externalLaunchFlag` | 1 / 0 / 0 | **0 / 0 / 0** |
+| `tbl_concepticoninfo_*` `metaDataPath`, `icon0Info`, `pic0Info` | M.2 paths | folder paths |
+| `AppInfoJson` / `tbl_appinfo` metaDataId | `prior:internal:1` | **`prior:internal:0`** |
+| appinfo `_contents_location` | 0 | **2** |
+| appinfo `_m2_device_id` | 1 | **0** |
+| appinfo `_metadata_path` | `/user/appmeta/<T>` | **`/user/app/<T>/sce_sys`** |
+| appinfo `_org_path` | `/mnt/ext1/user/app/<T>` | **`/user/app/<T>`** |
+| appinfo `_size_other_hdd` | computed | **0** |
+| `ConceptInfoJson` `contents_location` | 1 | **4** |
+| `ConceptInfoJson` / `tbl_conceptinfo` `metadata_path` | `/user/appmeta/<T>` | **`/user/app/<T>/sce_sys`** |
+| `tbl_contentinfo.localConceptId` etc. | same | same |
+
+Staging done by the payload for folder/image titles:
+
+```
+/user/app/<T>/sce_sys/<metadata files>     param.json, playgo-scenario.json, *.png, *.dds, *.at9
+/user/app/<T>/icon0.png
+/user/app/<T>/mount.lnk                    folder: source path
+                                           image:  /mnt/shadowmnt/<basename≤63>_<fnv1a32(image path)>
+/user/app/<T>/mount_img.lnk                image:  image path
+/user/appmeta/<T>/<metadata files>
+/system_data/priv/appmeta/<T>/param.json, trophy2/*.ucp, uds/*.ucp
+```

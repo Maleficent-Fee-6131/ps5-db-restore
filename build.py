@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build dist/fpkg_db_restore.elf for PS5 with LLVM + the ps5-payload-dev SDK.
+"""Build dist/ps5_db_restore.elf for PS5 with LLVM + the ps5-payload-dev SDK.
 
 Environment variables:
   LLVM_BIN   directory with clang / ld.lld   (default: C:\\Program Files\\LLVM\\bin on Windows, /usr/bin otherwise)
@@ -11,9 +11,9 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SRC = os.path.join(HERE, "src", "fpkg_db_restore.c")
-OUT = os.path.join(HERE, "dist", "fpkg_db_restore.elf")
-OBJ = os.path.join(HERE, "dist", "fpkg_db_restore.o")
+SRC = os.path.join(HERE, "src", "ps5_db_restore.c")
+OUT = os.path.join(HERE, "dist", "ps5_db_restore.elf")
+OBJ = os.path.join(HERE, "dist", "ps5_db_restore.o")
 
 IS_WIN = os.name == "nt"
 llvm = os.environ.get("LLVM_BIN", r"C:\Program Files\LLVM\bin" if IS_WIN else "/usr/bin")
