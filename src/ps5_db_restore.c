@@ -460,16 +460,16 @@ static int db_scalar(sqlite3 *db, const char *sql, long long *out) {
     return ret;
 }
 
-static int db_integrity(sqlite3 *db, char out[64]) {
+static int db_integrity(sqlite3 *db, const char *pragma, char out[64]) {
     sqlite3_stmt *st = NULL;
     snprintf(out, 64, "(no result)");
-    if (sqlite3_prepare_v2(db, "PRAGMA integrity_check", -1, &st, NULL) != SQLITE_OK) return -1;
+    if (sqlite3_prepare_v2(db, pragma, -1, &st, NULL) != SQLITE_OK) return -1;
     if (sqlite3_step(st) == SQLITE_ROW) {
         const char *t = (const char *)sqlite3_column_text(st, 0);
         snprintf(out, 64, "%s", t ? t : "?");
     }
-    sqlite3_finalize(st);
-    return 0;
+    int ok = !strcmp(out, "ok") && sqlite3_step(st) == SQLITE_DONE;
+    return sqlite3_finalize(st) == SQLITE_OK && ok ? 0 : -1;
 }
 
 static int title_in_db(sqlite3 *db, const char *tid) {
@@ -477,7 +477,15 @@ static int title_in_db(sqlite3 *db, const char *tid) {
     long long n = 0;
     int ok = sql ? db_scalar(db, sql, &n) : -1;
     sqlite3_free(sql);
-    return ok == 0 ? (n > 0) : -1;
+    if (ok != 0 || !n) return ok == 0 ? 0 : -1;
+    sql = sqlite3_mprintf("SELECT count(*) FROM info.tbl_appinfo WHERE titleId=%Q", tid);
+    ok = sql ? db_scalar(db, sql, &n) : -1;
+    sqlite3_free(sql);
+    if (ok != 0 || !n) {
+        LOG("%s: existing entry has missing or unreadable appinfo; manual review required\n", tid);
+        return -1;
+    }
+    return 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1402,18 +1410,20 @@ static int commit_title(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, T
     const char *md = t->folder ? "prior:internal:0" : "prior:internal:1";
     if (!ai || !cf) { LOG("%s: out of memory\n", t->tid); goto out; }
 
+    if (db_exec(appdb, "BEGIN IMMEDIATE") != 0) goto out;
+    if (title_in_db(appdb, t->tid) != 0) goto rollback_app;
     {
         long long max_sync = 0;
-        if (db_scalar(infodb, "SELECT COALESCE(MAX(CAST(val AS INTEGER)),0) FROM tbl_appinfo WHERE key='sync_index'", &max_sync) != 0) {
+        if (db_scalar(infodb, "SELECT COALESCE(MAX(CAST(val AS INTEGER)),0) FROM info.tbl_appinfo WHERE key='sync_index'", &max_sync) != 0) {
             LOG("%s: cannot read sync_index\n", t->tid);
-            goto out;
+            goto rollback_app;
         }
         if (t->ps4) {
             /* genuine PS4 rows: concept sync_index = AppInfo sync_index - 16 */
             long long max_csync = 0;
-            if (db_scalar(infodb, "SELECT COALESCE(MAX(CAST(val AS INTEGER)),0) FROM tbl_conceptinfo WHERE key='sync_index'", &max_csync) != 0) {
+            if (db_scalar(infodb, "SELECT COALESCE(MAX(CAST(val AS INTEGER)),0) FROM info.tbl_conceptinfo WHERE key='sync_index'", &max_csync) != 0) {
                 LOG("%s: cannot read concept sync_index\n", t->tid);
-                goto out;
+                goto rollback_app;
             }
             if (max_csync + 16 > max_sync) max_sync = max_csync + 16;
             t->new_sync = max_sync + 3;
@@ -1423,7 +1433,7 @@ static int commit_title(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, T
             t->concept_sync = t->new_sync - 1;
         }
     }
-    if (db_exec(appdb, "BEGIN IMMEDIATE") != 0) goto out;
+
     {
         long long max_content = 0;
         if (db_scalar(appdb, "SELECT COALESCE(MAX(lastAccessIndex),0) FROM tbl_contentinfo", &max_content) != 0) goto rollback_app;
@@ -1519,55 +1529,50 @@ static int commit_title(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, T
                     schema->group_tbl, t->tid, t->group_idx)) != 0) goto rollback_app;
         }
     }
-    if (db_exec(appdb, "COMMIT") != 0) goto rollback_app;
-    goto appinfo_phase;
-
-rollback_app:
-    db_exec(appdb, "ROLLBACK");
-    goto out;
-
-appinfo_phase:
-    if (db_exec(infodb, "BEGIN IMMEDIATE") != 0) goto out;
+    /* Both schemas share one transaction. */
     {
-        if (db_exec_owned(infodb, sqlite3_mprintf("DELETE FROM tbl_appinfo WHERE titleId=%Q", t->tid)) != 0) goto rollback_info;
-        if (db_exec_owned(infodb, sqlite3_mprintf("DELETE FROM tbl_conceptinfo WHERE local_concept_id=%Q", t->local_concept_id)) != 0) goto rollback_info;
+        if (db_exec_owned(infodb, sqlite3_mprintf("DELETE FROM info.tbl_appinfo WHERE titleId=%Q", t->tid)) != 0) goto rollback_app;
+        if (db_exec_owned(infodb, sqlite3_mprintf("DELETE FROM info.tbl_conceptinfo WHERE local_concept_id=%Q", t->local_concept_id)) != 0) goto rollback_app;
 
         if (db_exec_owned(infodb, sqlite3_mprintf(
-                "INSERT INTO tbl_appinfo(titleId,metaDataId,key,val) VALUES (%Q,'prior','#_access_index',%lld)", t->tid, t->new_access)) != 0) goto rollback_info;
+                "INSERT INTO info.tbl_appinfo(titleId,metaDataId,key,val) VALUES (%Q,'prior','#_access_index',%lld)", t->tid, t->new_access)) != 0) goto rollback_app;
         if (db_exec_owned(infodb, sqlite3_mprintf(
-                "INSERT INTO tbl_appinfo(titleId,metaDataId,key,val) VALUES (%Q,'prior','#_last_access_time',%Q)", t->tid, t->nows)) != 0) goto rollback_info;
+                "INSERT INTO info.tbl_appinfo(titleId,metaDataId,key,val) VALUES (%Q,'prior','#_last_access_time',%Q)", t->tid, t->nows)) != 0) goto rollback_app;
         if (db_exec_owned(infodb, sqlite3_mprintf(
-                "INSERT INTO tbl_appinfo(titleId,metaDataId,key,val) VALUES (%Q,'prior','_sort_priority',100)", t->tid)) != 0) goto rollback_info;
+                "INSERT INTO info.tbl_appinfo(titleId,metaDataId,key,val) VALUES (%Q,'prior','_sort_priority',100)", t->tid)) != 0) goto rollback_app;
 
         for (int i = 0; i < ai->n; i++) {
             const KV *e = &ai->v[i];
             if (!strcmp(e->key, "#_access_index") || !strcmp(e->key, "#_last_access_time") || !strcmp(e->key, "_sort_priority")) continue;
             char *sql = e->is_str
-                ? sqlite3_mprintf("INSERT INTO tbl_appinfo(titleId,metaDataId,key,val) VALUES (%Q,%Q,%Q,%Q)", t->tid, md, e->key, e->s)
-                : sqlite3_mprintf("INSERT INTO tbl_appinfo(titleId,metaDataId,key,val) VALUES (%Q,%Q,%Q,%lld)", t->tid, md, e->key, e->i);
-            if (db_exec_owned(infodb, sql) != 0) goto rollback_info;
+                ? sqlite3_mprintf("INSERT INTO info.tbl_appinfo(titleId,metaDataId,key,val) VALUES (%Q,%Q,%Q,%Q)", t->tid, md, e->key, e->s)
+                : sqlite3_mprintf("INSERT INTO info.tbl_appinfo(titleId,metaDataId,key,val) VALUES (%Q,%Q,%Q,%lld)", t->tid, md, e->key, e->i);
+            if (db_exec_owned(infodb, sql) != 0) goto rollback_app;
         }
         for (int i = 0; i < cf->n; i++) {
             const KV *e = &cf->v[i];
             char *sql = e->is_str
-                ? sqlite3_mprintf("INSERT INTO tbl_conceptinfo(local_concept_id,metadata_id,key,val) VALUES (%Q,NULL,%Q,%Q)", t->local_concept_id, e->key, e->s)
-                : sqlite3_mprintf("INSERT INTO tbl_conceptinfo(local_concept_id,metadata_id,key,val) VALUES (%Q,NULL,%Q,%lld)", t->local_concept_id, e->key, e->i);
-            if (db_exec_owned(infodb, sql) != 0) goto rollback_info;
+                ? sqlite3_mprintf("INSERT INTO info.tbl_conceptinfo(local_concept_id,metadata_id,key,val) VALUES (%Q,NULL,%Q,%Q)", t->local_concept_id, e->key, e->s)
+                : sqlite3_mprintf("INSERT INTO info.tbl_conceptinfo(local_concept_id,metadata_id,key,val) VALUES (%Q,NULL,%Q,%lld)", t->local_concept_id, e->key, e->i);
+            if (db_exec_owned(infodb, sql) != 0) goto rollback_app;
         }
     }
-    if (db_exec(infodb, "COMMIT") != 0) goto rollback_info;
     {
         char oka[64], oki[64];
-        db_integrity(appdb, oka);
-        db_integrity(infodb, oki);
+        if (db_integrity(appdb, "PRAGMA main.integrity_check", oka) ||
+            db_integrity(appdb, "PRAGMA info.integrity_check", oki)) {
+            LOG("%s: integrity check failed; rolling back both databases\n", t->tid);
+            goto rollback_app;
+        }
+        if (db_exec(appdb, "COMMIT") != 0) goto rollback_app;
         LOG("%s: RESTORED (%s) db=%s/%s\n", t->tid,
             t->ps4 ? "ps4-pkg" : (t->folder ? (t->image ? "exfat-image" : "folder") : "m2-pkg"), oka, oki);
     }
     rc = 0;
     goto out;
 
-rollback_info:
-    db_exec(infodb, "ROLLBACK");
+rollback_app:
+    db_exec(appdb, "ROLLBACK");
     goto out;
 
 out:
@@ -2074,21 +2079,34 @@ static void scan_entries(ScanState *s, const char *dir, int depth) {
 static char g_allow[MAX_ALLOW][16];
 static int g_allow_n = 0;
 
-static void load_allowlist(void) {
+static int load_allowlist(void) {
+    g_allow_n = 0;
     FILE *f = fopen(ALLOWLIST, "r");
-    if (!f) return;
+    if (!f) return errno == ENOENT ? 0 : -1;
     char line[128];
-    while (fgets(line, sizeof(line), f) && g_allow_n < MAX_ALLOW) {
-        char *p = line;
-        while (*p == ' ' || *p == '\t') p++;
-        char *e = p + strlen(p);
-        while (e > p && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ' || e[-1] == '\t')) *--e = 0;
+    int bad = 0;
+    for (;;) {
+        int c;
+        size_t n = 0;
+        while ((c = fgetc(f)) != EOF && c != '\n') {
+            if (!c || n >= sizeof(line)-1) { bad = 1; break; }
+            line[n++] = (char)c;
+        }
+        if (bad || (!n && c == EOF)) break;
+        line[n] = 0;
+        char *p = line + strspn(line, " \t");
+        while (n && strchr(" \t\r", line[n-1])) line[--n] = 0;
         if (!*p || *p == '#') continue;
-        if (strlen(p) >= 16) continue;
-        snprintf(g_allow[g_allow_n++], 16, "%s", p);
+        if (g_allow_n >= MAX_ALLOW || strlen(p) != 9 || !title_valid(p)) {
+            bad = 1;
+            break;
+        }
+        memcpy(g_allow[g_allow_n++], p, 10);
     }
-    fclose(f);
-    if (g_allow_n) LOG("allowlist: %d title(s)\n", g_allow_n);
+    if (ferror(f)) bad = 1;
+    if (fclose(f) || bad || !g_allow_n) return -1;
+    LOG("allowlist: %d title(s)\n", g_allow_n);
+    return 0;
 }
 
 static int allowlist_has(const char *tid) {
@@ -2105,7 +2123,7 @@ int main(void) {
     kernel_set_ucred_authid(-1, 0x4800000000000006ULL);
     LOG("ps5-db-restore: scanning %s + folders + .exfat images\n", APP_BASE);
 
-    load_allowlist();
+
 
     char bdir[256], bapp[320], binf[320];
     long long now = (long long)time(NULL);
@@ -2113,6 +2131,11 @@ int main(void) {
     if (mkpath(bdir) != 0) { LOG("cannot create backup dir %s\n", bdir); return 1; }
     g_logf = fopen(BACKUP_BASE "/dbr_last_run.log", "w");
     LOG("ps5-db-restore: run log -> %s/dbr_last_run.log\n", BACKUP_BASE);
+    if (load_allowlist() != 0) {
+        LOG("Cannot use title list (empty, malformed, too long or unreadable); aborting before changes\n");
+        if (g_logf) fclose(g_logf);
+        return 1;
+    }
     snprintf(bapp, sizeof(bapp), "%s/app.db", bdir);
     snprintf(binf, sizeof(binf), "%s/appinfo.db", bdir);
     if (copy_file(APP_DB, bapp) != 0 || copy_file(APPINFO_DB, binf) != 0) {
@@ -2127,19 +2150,17 @@ int main(void) {
         if (appdb) sqlite3_close(appdb);
         return 1;
     }
-    if (sqlite3_open_v2(APPINFO_DB, &infodb, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
-        LOG("cannot open appinfo.db: %s\n", infodb ? sqlite3_errmsg(infodb) : "?");
+    sqlite3_busy_timeout(appdb, 8000);
+    if (db_exec(appdb, "ATTACH DATABASE '" APPINFO_DB "' AS info") != 0) {
         sqlite3_close(appdb);
-        if (infodb) sqlite3_close(infodb);
         return 1;
     }
-    sqlite3_busy_timeout(appdb, 8000);
-    sqlite3_busy_timeout(infodb, 8000);
+    infodb = appdb; /* alias, never close separately */
 
     Schema schema;
     if (discover_schema(appdb, &schema) != 0) {
         LOG("unexpected database layout - aborting\n");
-        sqlite3_close(appdb); sqlite3_close(infodb);
+        sqlite3_close(appdb); 
         return 1;
     }
 
@@ -2184,7 +2205,7 @@ int main(void) {
     failed += st.failed;
 
     sqlite3_close(appdb);
-    sqlite3_close(infodb);
+    
     LOG("done: restored=%d skipped=%d failed=%d (backup: %s)\n", restored, skipped, failed, bdir);
     if (g_logf) { fclose(g_logf); g_logf = NULL; }
     return failed ? 2 : 0;
