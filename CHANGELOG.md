@@ -2,6 +2,43 @@
 
 All notable changes to `ps5-db-restore` are documented here.
 
+## [v0.2.1] - 2026-12-30
+
+Bug fix release; all four restore paths are now verified on hardware. Prebuilt ELF:
+`dist/ps5_db_restore.elf` (3,964,152 bytes, SHA-256
+`8e419d0fdd55f6189c2d96b20f5ccdbd4613f70334a64477d4c648334c230c53`).
+
+### Fixed
+
+- **Crash when restoring PS5 games (fPKG, folder and exFAT image)**: in the
+  `tbl_conceptmetadata` insert (`SQL_CONCEPTMETA`) the `contentLocation` argument was passed at
+  the wrong position. The `%d` placeholder received the `deeplinkUri` pointer and a later `%Q`
+  received the integer `4`, which crashed the payload in `commit_title()`. The arguments are
+  now in the right order (`contentLocation` right after `totalSize`). This bug was introduced
+  with the folder/exFAT refactor in v0.1.0; the PS4 path was not affected (it uses its own SQL
+  builder).
+
+### Added
+
+- Progress logs for the folder and exFAT paths: `restoring folder game from <dir> (<bytes>)`,
+  `restoring exFAT image <file> (<bytes>, <files>)`, `staged <n> metadata files from image`.
+  Together with the existing `staged <n> metadata files from folder`, `RESTORED (...) db=ok/ok`
+  and `mount.lnk` lines they show exactly where a restore is.
+
+### Verified on hardware (FW 14.42)
+
+- **Folder game** (`PPSA16527`, SpongeBob SquarePants: The Cosmic Shake): uninstalled via Sony's
+  uninstall (all `app.db` / `appinfo.db` rows plus `/user/app/<T>`, `/user/appmeta/<T>`,
+  `/system_data/priv/appmeta/<T>` removed; the folder on `/mnt/ext1` kept), then restored by the
+  payload (`staged 17 metadata files from folder`, `RESTORED (folder) db=ok/ok`,
+  `mount.lnk -> source folder`) and launched (`eboot.bin` running as `PPSA16527`).
+- **exFAT image** (`PPSA04159`, Goat Simulator 3, 14.9 GB `.exfat` on `/mnt/ext1`): same
+  procedure; payload restored it (`staged 7 metadata files from image`,
+  `RESTORED (exfat-image) db=ok/ok`, `mount.lnk` / `mount_img.lnk`) and the game launched through
+  ShadowMount+ (`eboot.bin` running as `PPSA04159`).
+- PS4 fPKG (`CUSA09665`) and PS5 fPKG (`PPSA21567`, earlier build) remain verified; `app.db` and
+  `appinfo.db` integrity checks are `ok` after the restores.
+
 ## [v0.2.0] - 2026-12-30
 
 PS4 game support. Prebuilt ELF: `dist/ps5_db_restore.elf`

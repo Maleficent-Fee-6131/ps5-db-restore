@@ -20,17 +20,24 @@ first; every change runs in a transaction and is checked with `PRAGMA integrity_
 line is also written to `/data/ps5upload/dbcopy/dbr_last_run.log` while the payload runs (the
 kernel log ring buffer drops lines quickly).
 
-> **Verification status:** the PS5 M.2 fPKG path was verified on hardware (FW 14.42): rows are
-> identical to a genuine M.2 package install and the restored title (ASTRO BOT, `PPSA21567`)
-> launched from the restored rows. The **PS4 fPKG path** was verified on hardware the same way
-> (FW 14.42): a PS4 package on the M.2 that had no database rows and no `/user/appmeta` folder
-> (The Crew 2, `CUSA09665`) was restored from scratch and launched successfully (`eboot.bin`
-> running as `CUSA09665`). The folder / exFAT-image paths are implemented from the database rows
-> and link formats of working reference installations (ShadowMount+-registered folder/image
-> titles and ps5upload-registered images) and from the ShadowMount+ source (mount link format,
-> FNV-1a runtime mount path), but were **not** run on a console in this exact build. Every title
-> is processed in its own transaction; a failure rolls that title back and is logged, other
-> titles are not affected. Keep the backups.
+> **Verification status (all paths verified on hardware, FW 14.42):**
+> - **PS5 fPKG on M.2**: rows are identical to a genuine M.2 package install and the restored
+>   title (ASTRO BOT, `PPSA21567`) launched from the restored rows.
+> - **PS4 fPKG on M.2**: a PS4 package on the M.2 with no database rows and no `/user/appmeta`
+>   folder (The Crew 2, `CUSA09665`) was restored from scratch and launched (`eboot.bin` running
+>   as `CUSA09665`).
+> - **folder games**: `PPSA16527` (SpongeBob SquarePants: The Cosmic Shake) was uninstalled via
+>   Sony's uninstall (all DB rows plus `/user/app`, `/user/appmeta` and
+>   `/system_data/priv/appmeta` removed; the game folder on `/mnt/ext1` stayed). The payload
+>   staged 17 metadata files, wrote the folder rows (`db=ok/ok`) and `mount.lnk`, and the game
+>   launched from the restored entry.
+> - **exFAT images**: same procedure for `PPSA04159` (Goat Simulator 3, 14.9 GB `.exfat` on
+>   `/mnt/ext1`): staged 7 metadata files, wrote the folder rows plus `mount.lnk` to
+>   `/mnt/shadowmnt/..._dc8e3742` and `mount_img.lnk` (`db=ok/ok`), and the game launched through
+>   ShadowMount+.
+>
+> Every title is processed in its own transaction; a failure rolls that title back and is
+> logged, other titles are not affected. Keep the backups.
 
 ---
 

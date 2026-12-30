@@ -1490,8 +1490,8 @@ static int commit_title(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, T
         } else {
             if (db_exec_owned(appdb, sqlite3_mprintf(SQL_CONCEPTMETA,
                     t->local_concept_id, t->concept_id, t->title, t->metadata_path, t->nows,
-                    t->new_access, (long long)t->size, t->dl, t->hub, t->icon0, t->pic0,
-                    t->folder ? 4 : 1, t->nows, t->nows, cf_json)) != 0) goto rollback_app;
+                    t->new_access, (long long)t->size, t->folder ? 4 : 1, t->dl, t->hub, t->icon0, t->pic0,
+                    t->nows, t->nows, cf_json)) != 0) goto rollback_app;
         }
 
         for (int i = 0; i < 3; i++) {
@@ -1883,6 +1883,7 @@ static int try_folder(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, con
     unsigned cnt = 0; unsigned long long sum = 0;
     sum_dir(dir, 0, &cnt, &sum);
     t.size = sum;
+    LOG("%s: restoring folder game from %s (%llu bytes)\n", t.tid, dir, sum);
     if (stage_folder(&t, dir) != 0) {
         LOG("%s: cannot stage files from %s\n", t.tid, dir);
         free_ctx_titles(&t); mj_free(root);
@@ -1967,12 +1968,14 @@ static int try_image(Exfat *e, sqlite3 *appdb, sqlite3 *infodb, const Schema *sc
     unsigned cnt = 0; unsigned long long sum = 0;
     exfat_sum_dir(e, e->root_cluster, 0, &cnt, &sum);
     t.size = sum;
+    LOG("%s: restoring exFAT image %.120s (%llu bytes, %u files)\n", t.tid, imgpath, sum, cnt);
     int nmeta = ex_stage_entries(e, sce->fc, &t);
     if (nmeta < 0) {
         LOG("%s: cannot extract metadata from image\n", t.tid);
         free_ctx_titles(&t); mj_free(root); free(l.ents); free(rootl.ents);
         return -1;
     }
+    LOG("%s: staged %d metadata files from image\n", t.tid, nmeta);
     int rc = commit_title(appdb, infodb, schema, &t);
     if (rc == 0) { write_mount_links(&t); *restored = 1; }
     free_ctx_titles(&t);
