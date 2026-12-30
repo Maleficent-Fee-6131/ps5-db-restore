@@ -1,18 +1,21 @@
-/* ps5-db-restore — rebuild missing PS5 game entries in app.db / appinfo.db.
+/* ps5-db-restore — rebuild missing PS5 / PS4 game entries in app.db / appinfo.db.
  *
- * Finds games in three forms and restores the database rows + XMB metadata for each:
- *   1. fPKG on M.2:   /mnt/ext1/user/app/<TITLE>/app.pkg         -> M.2 package pattern
- *   2. folder games:  <dir>/sce_sys/param.json + <dir>/eboot.bin -> folder pattern + mount.lnk
- *   3. exFAT images:  <file>.exfat (read directly, no mounting)   -> folder pattern + mount.lnk/mount_img.lnk
+ * Finds games in these forms and restores the database rows + XMB metadata for each:
+ *   1. PS5 fPKG on M.2:  /mnt/ext1/user/app/<TITLE>/app.pkg (FIH+CNT, param.json) -> M.2 package pattern
+ *   2. PS4 fPKG on M.2:  /mnt/ext1/user/app/<TITLE>/app.pkg (CNT at 0, param.sfo) -> PS4 package pattern
+ *   3. folder games:     <dir>/sce_sys/param.json + <dir>/eboot.bin (PS5)         -> folder pattern + mount.lnk
+ *   4. exFAT images:     <file>.exfat (read directly, no mounting, PS5)           -> folder pattern + mount.lnk/mount_img.lnk
  *
  * Existing titles (already in tbl_contentinfo) are never touched. Backups of both databases are
- * written to /data/ps5upload/dbcopy/backup-dbr-<epoch>/ before anything is changed.
+ * written to /data/ps5upload/dbcopy/backup-dbr-<epoch>/ before anything is changed. Every log
+ * line is mirrored to /data/ps5upload/dbcopy/dbr_last_run.log (the klog ring drops lines).
  *
  * SPDX-License-Identifier: GPL-3.0-only
  */
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,10 +28,23 @@
 #include <ps5/kernel.h>
 
 #include "pkg_reader.h"
+#include "ps4_pkg.h"
 #include "mini_json.h"
 
 extern int klog_printf(const char *fmt, ...);
-#define LOG(...) klog_printf("[DBR] " __VA_ARGS__)
+/* Log to the kernel log ([DBR] tag) and mirror every line into /data/ps5upload/dbcopy/dbr_last_run.log
+ * (the klog ring drops lines while kstuff diagnostics are printing). */
+static FILE *g_logf = NULL;
+static void dbr_logf(const char *fmt, ...) {
+    char buf[1200];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    klog_printf("[DBR] %s", buf);
+    if (g_logf) { fputs(buf, g_logf); fflush(g_logf); }
+}
+#define LOG(...) dbr_logf(__VA_ARGS__)
 
 #define APP_BASE      "/mnt/ext1/user/app"
 #define USER_APP_BASE "/user/app"
@@ -524,6 +540,11 @@ typedef struct {
     char tid[16];
     int folder;                 /* 0 = M.2 fPKG package, 1 = folder / exFAT image */
     int image;                  /* folder==1: 1 = backed by .exfat image */
+    int ps4;                    /* 1 = PS4 fPKG (CNT at 0x00, param.sfo) */
+    int has_changeinfo;         /* PS4: package ships changeinfo/changeinfo.xml */
+    long long pt_param, rp_key; /* PS4 param.sfo PT_PARAM / REMOTE_PLAY_KEY_ASSIGN */
+    char app_ver[32], version[32], category[16], format[16];
+    char svc[7][64];            /* PS4 param.sfo SERVICE_ID_ADDCONT_ADD_1..7 */
     char source[512];           /* folder path or image path */
     unsigned long long size;    /* app.pkg size, or summed game size */
     char title[256];
@@ -643,6 +664,69 @@ static int fill_ctx_from_param(TitleCtx *t, const char *ptext, mj_val **root_out
         snprintf(t->metadata_path, sizeof(t->metadata_path), "%s/%s", APPMETA_BASE, t->tid);
         snprintf(t->org_path, sizeof(t->org_path), "/mnt/ext1/user/app/%s", t->tid);
     }
+    t->now = (long long)time(NULL);
+    fmt_time(t->now, t->nows);
+    fmt_time(t->now + 2, t->mtime_s);
+    t->icon_ts = t->now;
+    t->pic_ts = t->now + 1;
+    snprintf(t->icon0, sizeof(t->icon0), "%s/icon0.png?ts=%lld", t->metadata_path, t->icon_ts);
+    snprintf(t->pic0, sizeof(t->pic0), "%s/pic0.dds?ts=%lld", t->metadata_path, t->pic_ts);
+    return 0;
+}
+
+/* Fill a PS4 package context from param.sfo (CATEGORY must be "gd", a base game). */
+static int fill_ctx_from_sfo(TitleCtx *t, const Sfo *sfo) {
+    const char *v;
+    const char *tid = sfo_str(sfo, "TITLE_ID");
+    if (!tid || strcmp(tid, t->tid) != 0) {
+        LOG("%s: param.sfo TITLE_ID mismatch - skipped\n", t->tid);
+        return 1;
+    }
+    const char *cid = sfo_str(sfo, "CONTENT_ID");
+    if (!cid || !*cid || strlen(cid) >= sizeof(t->content_id)) {
+        LOG("%s: param.sfo has no usable CONTENT_ID - skipped\n", t->tid);
+        return 1;
+    }
+    const char *cat = sfo_str(sfo, "CATEGORY");
+    if (!cat || strcmp(cat, "gd") != 0) {
+        LOG("%s: skip PS4 package with CATEGORY '%s' (not a base game)\n", t->tid, cat ? cat : "?");
+        return 1;
+    }
+    t->ps4 = 1;
+    snprintf(t->content_id, sizeof(t->content_id), "%s", cid);
+    snprintf(t->category, sizeof(t->category), "%s", cat);
+    v = sfo_str(sfo, "TITLE");
+    snprintf(t->title, sizeof(t->title), "%s", (v && *v) ? v : t->tid);
+    v = sfo_str(sfo, "APP_VER");
+    snprintf(t->app_ver, sizeof(t->app_ver), "%s", (v && *v) ? v : "01.00");
+    v = sfo_str(sfo, "VERSION");
+    snprintf(t->version, sizeof(t->version), "%s", (v && *v) ? v : t->app_ver);
+    v = sfo_str(sfo, "FORMAT");
+    snprintf(t->format, sizeof(t->format), "%s", (v && *v) ? v : "obs");
+    t->attr = sfo_int(sfo, "ATTRIBUTE", 0);
+    t->attr2 = sfo_int(sfo, "ATTRIBUTE2", 0);
+    t->parental = sfo_int(sfo, "PARENTAL_LEVEL", 0);
+    t->pt_param = sfo_int(sfo, "PT_PARAM", 0);
+    t->dds = sfo_int(sfo, "DOWNLOAD_DATA_SIZE", 0);
+    t->sysver = sfo_int(sfo, "SYSTEM_VER", 0);
+    t->rp_key = sfo_int(sfo, "REMOTE_PLAY_KEY_ASSIGN", 0);
+    for (int i = 0; i < 7; i++) {
+        char key[32];
+        snprintf(key, sizeof(key), "SERVICE_ID_ADDCONT_ADD_%d", i + 1);
+        v = sfo_str(sfo, key);
+        snprintf(t->svc[i], sizeof(t->svc[i]), "%s", v ? v : "");
+    }
+    /* localized titles: only the TITLE_xx keys actually present in param.sfo */
+    for (int i = 0; i < 31; i++) {
+        char key[16];
+        snprintf(key, sizeof(key), "TITLE_%02d", i);
+        v = sfo_str(sfo, key);
+        if (v && *v) t->title_by_idx[i] = strdup(v);
+    }
+    snprintf(t->dl, sizeof(t->dl), "psgm:play?id=%s", t->tid);
+    snprintf(t->hub, sizeof(t->hub), "pshome:gamehub?titleId=%s", t->tid);
+    snprintf(t->metadata_path, sizeof(t->metadata_path), "%s/%s", APPMETA_BASE, t->tid);
+    snprintf(t->org_path, sizeof(t->org_path), "/mnt/ext1/user/app/%s", t->tid);
     t->now = (long long)time(NULL);
     fmt_time(t->now, t->nows);
     fmt_time(t->now + 2, t->mtime_s);
@@ -777,6 +861,99 @@ static void build_ai_kv(const TitleCtx *t, KVS *k) {
     kv_i(k, "sync_index", t->new_sync);
 }
 
+/* PS4 AppInfo: 82..84 keys from param.sfo (85..87 with the 3 'prior' keys). */
+static void build_ai_kv_ps4(const TitleCtx *t, KVS *k) {
+    char key[32];
+    kv_i(k, "#_access_index", t->new_access);
+    kv_i(k, "#_access_index_1b651ec6", t->app_u1);
+    kv_i(k, "#_access_index_1b651ec7", t->app_u2);
+    kv_i(k, "#_access_index_1b651ec8", t->app_u3);
+    kv_i(k, "#_contents_status", 0);
+    kv_s(k, "#_ctime", t->nows);
+    kv_s(k, "#_install_time", t->nows);
+    kv_s(k, "#_last_access_time", t->nows);
+    kv_s(k, "#_last_access_time_1b651ec6", t->nows);
+    kv_s(k, "#_last_access_time_1b651ec7", t->nows);
+    kv_s(k, "#_last_access_time_1b651ec8", t->nows);
+    kv_s(k, "#_mtime", t->mtime_s);
+    kv_s(k, "#_promote_time", t->nows);
+    kv_i(k, "#_size", (long long)t->size);
+    kv_i(k, "#_size_app_only", (long long)t->size);
+    kv_i(k, "#exit_type", 0);
+    kv_i(k, "APP_TYPE", 1);
+    kv_s(k, "APP_VER", t->app_ver);
+    kv_i(k, "ATTRIBUTE", t->attr);
+    kv_i(k, "ATTRIBUTE2", t->attr2);
+    kv_i(k, "ATTRIBUTE_INTERNAL", 0);
+    kv_s(k, "CATEGORY", t->category);
+    kv_i(k, "CATEGORY_TYPE", 61440);
+    kv_i(k, "CONCEPT_ID", t->concept_id);
+    kv_s(k, "CONTENT_ID", t->content_id);
+    kv_s(k, "DEEPLINK_URI", t->dl);
+    kv_i(k, "DISPLAYLOCATION", 138);
+    kv_i(k, "DISP_LOCATION_1", 0);
+    kv_i(k, "DISP_LOCATION_2", 0);
+    kv_i(k, "DOWNLOAD_DATA_SIZE", t->dds);
+    kv_s(k, "FORMAT", t->format);
+    kv_s(k, "HUBAPP_URI", t->hub);
+    kv_s(k, "METADATA_ID", "prior:internal:1");
+    kv_i(k, "PARENTAL_LEVEL", t->parental);
+    kv_i(k, "PT_PARAM", t->pt_param);
+    kv_i(k, "PUBTOOL_VERSION", 0);
+    kv_i(k, "REMOTE_PLAY_KEY_ASSIGN", t->rp_key);
+    for (int i = 0; i < 7; i++) {
+        snprintf(key, sizeof(key), "SERVICE_ID_ADDCONT_ADD_%d", i + 1);
+        if (t->svc[i][0]) kv_s(k, key, t->svc[i]);
+        else kv_i(k, key, 0);
+    }
+    kv_i(k, "SYSTEM_VER", t->sysver);
+    kv_s(k, "TITLE", t->title);
+    for (int i = 0; i < 31; i++) {
+        if (!t->title_by_idx[i]) continue;
+        snprintf(key, sizeof(key), "TITLE_%02d", i);
+        kv_s(k, key, t->title_by_idx[i]);
+    }
+    kv_s(k, "TITLE_ID", t->tid);
+    kv_i(k, "USER_DEFINED_PARAM_1", 0);
+    kv_i(k, "USER_DEFINED_PARAM_2", 0);
+    kv_i(k, "USER_DEFINED_PARAM_3", 0);
+    kv_i(k, "USER_DEFINED_PARAM_4", 0);
+    kv_s(k, "VERSION", t->version);
+    kv_i(k, "_app_format_type", 0);
+    kv_i(k, "_contents_ext_type", 0);
+    kv_i(k, "_contents_location", 0);
+    kv_i(k, "_current_slot", 0);
+    kv_i(k, "_disable_live_detail", 0);
+    kv_i(k, "_external_hdd_app_status", 0);
+    kv_i(k, "_hdd_location", 0);
+    kv_i(k, "_install_status", 0);
+    kv_i(k, "_install_sub_status", 1);
+    kv_i(k, "_install_version", 1459729233516429313LL);
+    kv_i(k, "_is_need_calculation_size", 0);
+    kv_i(k, "_large_pkg_type", 0);
+    kv_s(k, "_local_concept_id", t->local_concept_id);
+    kv_i(k, "_m2_device_id", 1);
+    kv_s(k, "_metadata_path", t->metadata_path);
+    kv_i(k, "_not_install_sub_status", 0);
+    kv_s(k, "_org_path", t->org_path);
+    kv_i(k, "_path_changeinfo_info", t->has_changeinfo ? (-9223372036854775807LL - 1) : 0);
+    kv_i(k, "_path_icon0_info", -8070450532247928832LL);
+    kv_i(k, "_path_icon0_info_time_stamp", t->icon_ts);
+    kv_i(k, "_path_info", 0);
+    kv_i(k, "_path_info_2", 0);
+    kv_i(k, "_path_pic0_info", -6917529027641081856LL);
+    kv_i(k, "_path_pic0_info_time_stamp", t->pic_ts);
+    kv_i(k, "_path_promotion0_info", 0);
+    kv_i(k, "_primary_title_sort", 132101);
+    kv_i(k, "_ps_platform", 1);
+    kv_i(k, "_size_other_hdd", t->size_other);
+    kv_i(k, "_sort_priority", 100);
+    kv_s(k, "_uninstall_recommend_atime", t->mtime_s);
+    kv_i(k, "_uninstallable", 1);
+    kv_i(k, "_view_category", 0);
+    kv_i(k, "sync_index", t->new_sync);
+}
+
 static char *ai_to_json(const KVS *k) {
     sbuf b;
     sb_init(&b);
@@ -804,6 +981,43 @@ static void build_cf_kv(const TitleCtx *t, KVS *k) {
     }
     kv_i(k, "content_type", 2);
     kv_i(k, "contents_location", t->folder ? 4 : 1);
+    kv_i(k, "contents_status", 1);
+    kv_s(k, "deeplink_uri", t->dl);
+    kv_i(k, "display_location", 138);
+    kv_i(k, "external_hdd_app_status", 1);
+    kv_i(k, "hdd_location", 1);
+    kv_s(k, "hubapp_uri", t->hub);
+    kv_i(k, "install_status", 66049);
+    kv_s(k, "install_time", t->nows);
+    kv_s(k, "last_access_date", t->nows);
+    kv_i(k, "last_access_index", t->new_access);
+    kv_s(k, "metadata_path", t->metadata_path);
+    kv_i(k, "operation_capability", 2);
+    kv_i(k, "path_icon0_info", -8070450532247928832LL);
+    kv_i(k, "path_icon0_info_time_stamp", t->icon_ts);
+    kv_i(k, "path_info", 0);
+    kv_i(k, "path_info_2", 0);
+    kv_i(k, "path_pic0_info", -6917529027641081856LL);
+    kv_i(k, "path_pic0_info_time_stamp", t->pic_ts);
+    kv_s(k, "primary_title_id", t->tid);
+    kv_s(k, "promote_time", t->nows);
+    kv_i(k, "sort_priority", 100);
+    kv_i(k, "sync_index", t->concept_sync);
+    kv_i(k, "total_size", (long long)t->size);
+}
+
+/* PS4 ConceptInfo (26 fields + the concept_name_xx keys present in param.sfo). */
+static void build_cf_kv_ps4(const TitleCtx *t, KVS *k) {
+    char key[40];
+    kv_i(k, "concept_id", t->concept_id);
+    kv_s(k, "concept_name", t->title);
+    for (int i = 0; i < 31; i++) {
+        if (!t->title_by_idx[i]) continue;
+        snprintf(key, sizeof(key), "concept_name_%02d", i);
+        kv_s(k, key, t->title_by_idx[i]);
+    }
+    kv_i(k, "content_type", 2);
+    kv_i(k, "contents_location", 1);
     kv_i(k, "contents_status", 1);
     kv_s(k, "deeplink_uri", t->dl);
     kv_i(k, "display_location", 138);
@@ -882,6 +1096,34 @@ static const char *SQL_CONCEPTICONINFO =
     "totalEstimatedSize,promoteTime,psNowFlag,deeplinkUri,hubAppUri,metaDataPath,icon0Info,pic0Info,"
     "classicGamePlatform,minimumAge,genreFlags,spaceType) "
     "VALUES (%Q,1,%lld,%Q,%lld,0,%Q,%Q,0,%Q,1162,0,0,%Q,0,%Q,%Q,%Q,%Q,%Q,0,0,0,0)";
+
+/* ---- PS4 variants (fields taken from genuine PS4 rows written by the PS5 installer) ---- */
+
+static const char *SQL_CONTENTINFO_PS4 =
+    "INSERT INTO tbl_contentinfo (titleId,contentId,titleName,metaDataPath,lastAccessTime,contentStatus,"
+    "contentLocation,ps4parentalLevel,sortPriority,pathInfo,lastAccessIndex,dispLocation,uninstallable,"
+    "ps4contentType,pathInfo2,size,promoteTime,installTime,viewCategory,ps4disableLiveDetail,"
+    "ps4serviceIdAddCont1,ps4serviceIdAddCont2,ps4serviceIdAddCont3,ps4serviceIdAddCont4,ps4serviceIdAddCont5,"
+    "ps4serviceIdAddCont6,ps4serviceIdAddCont7,hddLocation,externalHddAppStatus,mTime,sizeOtherHdd,appFormatType,"
+    "categoryType,ps4Attribute,attributeInternal,conceptId,localConceptId,pprDeeplinkUri,pprHubAppUri,platform,"
+    "installStatus,icon0Info,pic0Info,discStatus,isTitleDiscInserted,appType,primaryTitleSort,appinfoContentType,"
+    "contentBadgeType,is3rdPartyVideoApp,packageLocation,AppInfoJson) "
+    "VALUES (%Q,%Q,%Q,%Q,%Q,0,0,%lld,100,0,%lld,138,1,0,0,%lld,%Q,%Q,'game',0,%s,%s,%s,%s,%s,%s,%s,0,0,%Q,%lld,0,"
+    "61440,%lld,0,%lld,%Q,%Q,%Q,1,0,%Q,%Q,0,0,1,132101,1,0,0,1,%Q)";
+
+static const char *SQL_ICONINFO_PS4 =
+    "INSERT INTO %s (titleId,titleName,localConceptId,conceptId,lastAccessTime,lastAccessIndex,"
+    "recentActivityDatePlayedOrInstalled,installedDate,installStatus,dispLocation,visible,externalLaunchFlag,"
+    "psNowFlag,deeplinkUri,hubAppUri,platform,appDrmType,betaFlag,contentBadgeType,isVr,primaryTitleSort,"
+    "discStatus,lastLaunchMethod,contentId,entEntitlement,entFreePsPlusContent,entActiveFlag,entHidden) "
+    "VALUES (%Q,%Q,%Q,%lld,%Q,%lld,%Q,%Q,2,138,1,0,0,%Q,%Q,1,5,0,0,0,4295099397,0,0,%Q,0,0,0,0)";
+
+static const char *SQL_CONCEPTICONINFO_PS4 =
+    "INSERT INTO %s (localConceptId,validFlag,conceptId,conceptName,lastAccessIndex,totalPlayedTime,"
+    "primaryTitleId,primaryTitleName,primaryTitlePlatform,lastInteractedTime,dispLocation,filterTypeEntitlement,"
+    "totalEstimatedSize,promoteTime,psNowFlag,deeplinkUri,hubAppUri,metaDataPath,icon0Info,pic0Info,"
+    "classicGamePlatform,minimumAge,genreFlags,spaceType) "
+    "VALUES (%Q,1,%lld,%Q,%lld,0,%Q,%Q,1,%Q,1162,0,0,%Q,0,%Q,%Q,%Q,%Q,%Q,0,0,0,0)";
 
 /* ------------------------------------------------------------------ */
 /* staging metadata files                                              */
@@ -1114,16 +1356,51 @@ static void write_mount_links(TitleCtx *t) {
 }
 
 /* ------------------------------------------------------------------ */
-/* database transaction (shared by all three source kinds)             */
+/* SQL builders for the PS4 rows (sbuf based, no long variadic calls)  */
 /* ------------------------------------------------------------------ */
 
+static void sqlq(sbuf *b, const char *s) {
+    sb_putc(b, '\'');
+    if (s) for (const char *p = s; *p; p++) { if (*p == '\'') sb_putc(b, '\''); sb_putc(b, *p); }
+    sb_putc(b, '\'');
+}
+
+/* tbl_conceptmetadata row (PS4: field set matches genuine PS4 installs) */
+static char *build_conceptmeta_sql_ps4(const TitleCtx *t, const char *cf_json) {
+    sbuf b;
+    sb_init(&b);
+    sb_puts(&b, "INSERT INTO tbl_conceptmetadata (localConceptId,conceptId,conceptName,metaDataPath,lastAccessTime,"
+                "lastAccessIndex,sortPriority,pathInfo,pathInfo2,dispLocation,totalSize,hddLocation,externalHddAppStatus,"
+                "contentLocation,installStatus,pprDeeplinkUri,pprHubAppUri,icon0Info,pic0Info,minimumAge,spaceType,"
+                "classicGamePlatform,scpDataStored,mergedOperationCapability,mergedContentsStatus,mergedPromoteTime,"
+                "mergedInstallTime,mergedAppInfoContentType,ConceptInfoJson) VALUES (");
+    sqlq(&b, t->local_concept_id); sb_putc(&b, ',');
+    sb_printf(&b, "%lld,", t->concept_id);
+    sqlq(&b, t->title); sb_putc(&b, ',');
+    sqlq(&b, t->metadata_path); sb_putc(&b, ',');
+    sqlq(&b, t->nows); sb_putc(&b, ',');
+    sb_printf(&b, "%lld,100,0,0,138,%lld,1,1,%d,66049,", t->new_access, (long long)t->size, t->folder ? 4 : 1);
+    sqlq(&b, t->dl); sb_putc(&b, ',');
+    sqlq(&b, t->hub); sb_putc(&b, ',');
+    sqlq(&b, t->icon0); sb_putc(&b, ',');
+    sqlq(&b, t->pic0); sb_putc(&b, ',');
+    sb_puts(&b, "0,0,0,0,2,1,");
+    sqlq(&b, t->nows); sb_putc(&b, ',');
+    sqlq(&b, t->nows); sb_putc(&b, ',');
+    sb_puts(&b, "2,");
+    sqlq(&b, cf_json);
+    sb_putc(&b, ')');
+    return sb_take(&b);
+}
+
 static int commit_title(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, TitleCtx *t) {
-    KVS ai, cf;
-    memset(&ai, 0, sizeof(ai));
-    memset(&cf, 0, sizeof(cf));
+    /* KVS is ~8 KiB each: keep it off the payload's (small) stack */
+    KVS *ai = calloc(1, sizeof(KVS));
+    KVS *cf = calloc(1, sizeof(KVS));
     char *ai_json = NULL, *cf_json = NULL;
     int rc = -1;
     const char *md = t->folder ? "prior:internal:0" : "prior:internal:1";
+    if (!ai || !cf) { LOG("%s: out of memory\n", t->tid); goto out; }
 
     {
         long long max_sync = 0;
@@ -1131,8 +1408,20 @@ static int commit_title(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, T
             LOG("%s: cannot read sync_index\n", t->tid);
             goto out;
         }
-        t->new_sync = max_sync + 3;
-        t->concept_sync = t->new_sync - 1;
+        if (t->ps4) {
+            /* genuine PS4 rows: concept sync_index = AppInfo sync_index - 16 */
+            long long max_csync = 0;
+            if (db_scalar(infodb, "SELECT COALESCE(MAX(CAST(val AS INTEGER)),0) FROM tbl_conceptinfo WHERE key='sync_index'", &max_csync) != 0) {
+                LOG("%s: cannot read concept sync_index\n", t->tid);
+                goto out;
+            }
+            if (max_csync + 16 > max_sync) max_sync = max_csync + 16;
+            t->new_sync = max_sync + 3;
+            t->concept_sync = t->new_sync - 16;
+        } else {
+            t->new_sync = max_sync + 3;
+            t->concept_sync = t->new_sync - 1;
+        }
     }
     if (db_exec(appdb, "BEGIN IMMEDIATE") != 0) goto out;
     {
@@ -1155,10 +1444,10 @@ static int commit_title(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, T
         if (q != 0) goto rollback_app;
         t->group_idx = gmax + 1;
 
-        build_ai_kv(t, &ai);
-        build_cf_kv(t, &cf);
-        ai_json = ai_to_json(&ai);
-        cf_json = cf_to_json(&cf);
+        if (t->ps4) { build_ai_kv_ps4(t, ai); build_cf_kv_ps4(t, cf); }
+        else { build_ai_kv(t, ai); build_cf_kv(t, cf); }
+        ai_json = ai_to_json(ai);
+        cf_json = cf_to_json(cf);
         if (!ai_json || !cf_json) { LOG("%s: out of memory\n", t->tid); goto rollback_app; }
 
         if (db_exec_owned(appdb, sqlite3_mprintf("DELETE FROM tbl_contentinfo WHERE titleId=%Q", t->tid)) != 0) goto rollback_app;
@@ -1167,32 +1456,68 @@ static int commit_title(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, T
             if (db_exec_owned(appdb, sqlite3_mprintf("DELETE FROM %s WHERE titleId=%Q", schema->icon_tbl[i], t->tid)) != 0) goto rollback_app;
             if (db_exec_owned(appdb, sqlite3_mprintf("DELETE FROM %s WHERE localConceptId=%Q", schema->cicon_tbl[i], t->local_concept_id)) != 0) goto rollback_app;
         }
-        if (db_exec_owned(appdb, sqlite3_mprintf("DELETE FROM %s WHERE itemId=%Q", schema->group_tbl, t->tid)) != 0) goto rollback_app;
+        if (!t->ps4) {
+            if (db_exec_owned(appdb, sqlite3_mprintf("DELETE FROM %s WHERE itemId=%Q", schema->group_tbl, t->tid)) != 0) goto rollback_app;
+        }
 
-        if (db_exec_owned(appdb, sqlite3_mprintf(SQL_CONTENTINFO,
-                t->tid, t->content_id, t->title, t->metadata_path, t->nows,
-                t->folder ? 2 : 0, t->new_access, (long long)t->size, t->nows, t->nows, t->mtime_s,
-                t->folder ? 0 : t->size_other, (int)t->cat_type, t->attr3, t->attr4, t->concept_id,
-                t->local_concept_id, t->dl, t->hub, t->icon0, t->pic0,
-                t->age_json, (int)t->badge, ai_json)) != 0) goto rollback_app;
+        if (t->ps4) {
+            char *svc_lit[7];
+            for (int i = 0; i < 7; i++) svc_lit[i] = t->svc[i][0] ? sqlite3_mprintf("%Q", t->svc[i]) : sqlite3_mprintf("NULL");
+            int ok = svc_lit[0] && svc_lit[1] && svc_lit[2] && svc_lit[3] && svc_lit[4] && svc_lit[5] && svc_lit[6];
+            int r = ok ? db_exec_owned(appdb, sqlite3_mprintf(SQL_CONTENTINFO_PS4,
+                    t->tid, t->content_id, t->title, t->metadata_path, t->nows,
+                    t->parental, t->new_access, (long long)t->size, t->nows, t->nows,
+                    svc_lit[0], svc_lit[1], svc_lit[2], svc_lit[3], svc_lit[4], svc_lit[5], svc_lit[6],
+                    t->mtime_s, t->size_other, t->attr, t->concept_id, t->local_concept_id, t->dl, t->hub,
+                    t->icon0, t->pic0, ai_json)) : -1;
+            for (int i = 0; i < 7; i++) sqlite3_free(svc_lit[i]);
+            if (r != 0) goto rollback_app;
+        } else {
+            if (db_exec_owned(appdb, sqlite3_mprintf(SQL_CONTENTINFO,
+                    t->tid, t->content_id, t->title, t->metadata_path, t->nows,
+                    t->folder ? 2 : 0, t->new_access, (long long)t->size, t->nows, t->nows, t->mtime_s,
+                    t->folder ? 0 : t->size_other, (int)t->cat_type, t->attr3, t->attr4, t->concept_id,
+                    t->local_concept_id, t->dl, t->hub, t->icon0, t->pic0,
+                    t->age_json, (int)t->badge, ai_json)) != 0) goto rollback_app;
+        }
 
-        if (db_exec_owned(appdb, sqlite3_mprintf(SQL_CONCEPTMETA,
-                t->local_concept_id, t->concept_id, t->title, t->metadata_path, t->nows,
-                t->new_access, (long long)t->size, t->dl, t->hub, t->icon0, t->pic0,
-                t->folder ? 4 : 1, t->nows, t->nows, cf_json)) != 0) goto rollback_app;
+        if (t->ps4) {
+            /* sbuf data comes from libc malloc: run it with db_exec and free() it here */
+            char *csql = build_conceptmeta_sql_ps4(t, cf_json);
+            int rc_meta = csql ? db_exec(appdb, csql) : -1;
+            free(csql);
+            if (rc_meta != 0) goto rollback_app;
+        } else {
+            if (db_exec_owned(appdb, sqlite3_mprintf(SQL_CONCEPTMETA,
+                    t->local_concept_id, t->concept_id, t->title, t->metadata_path, t->nows,
+                    t->new_access, (long long)t->size, t->dl, t->hub, t->icon0, t->pic0,
+                    t->folder ? 4 : 1, t->nows, t->nows, cf_json)) != 0) goto rollback_app;
+        }
 
         for (int i = 0; i < 3; i++) {
-            int extflag = (!t->folder && i == 0) ? 1 : 0;
-            if (db_exec_owned(appdb, sqlite3_mprintf(SQL_ICONINFO,
-                    schema->icon_tbl[i], t->tid, t->title, t->local_concept_id, t->concept_id, t->nows, t->icon_idx[i],
-                    t->nows, t->nows, extflag, t->dl, t->hub, (int)t->badge, t->content_id)) != 0) goto rollback_app;
-            if (db_exec_owned(appdb, sqlite3_mprintf(SQL_CONCEPTICONINFO,
-                    schema->cicon_tbl[i], t->local_concept_id, t->concept_id, t->title, t->icon_idx[i],
-                    t->tid, t->title, t->nows, t->nows, t->dl, t->hub, t->metadata_path, t->icon0, t->pic0)) != 0) goto rollback_app;
+            if (t->ps4) {
+                if (db_exec_owned(appdb, sqlite3_mprintf(SQL_ICONINFO_PS4,
+                        schema->icon_tbl[i], t->tid, t->title, t->local_concept_id, t->concept_id, t->nows, t->icon_idx[i],
+                        t->nows, t->nows, t->dl, t->hub, t->content_id)) != 0) goto rollback_app;
+                if (db_exec_owned(appdb, sqlite3_mprintf(SQL_CONCEPTICONINFO_PS4,
+                        schema->cicon_tbl[i], t->local_concept_id, t->concept_id, t->title, t->icon_idx[i],
+                        t->tid, t->title, t->nows, t->nows, t->dl, t->hub, t->metadata_path, t->icon0, t->pic0)) != 0) goto rollback_app;
+            } else {
+                int extflag = (!t->folder && i == 0) ? 1 : 0;
+                if (db_exec_owned(appdb, sqlite3_mprintf(SQL_ICONINFO,
+                        schema->icon_tbl[i], t->tid, t->title, t->local_concept_id, t->concept_id, t->nows, t->icon_idx[i],
+                        t->nows, t->nows, extflag, t->dl, t->hub, (int)t->badge, t->content_id)) != 0) goto rollback_app;
+                if (db_exec_owned(appdb, sqlite3_mprintf(SQL_CONCEPTICONINFO,
+                        schema->cicon_tbl[i], t->local_concept_id, t->concept_id, t->title, t->icon_idx[i],
+                        t->tid, t->title, t->nows, t->nows, t->dl, t->hub, t->metadata_path, t->icon0, t->pic0)) != 0) goto rollback_app;
+            }
         }
-        if (db_exec_owned(appdb, sqlite3_mprintf(
-                "INSERT INTO %s (itemId,groupName,type,idx,lastModifiedDate) VALUES (%Q,'MyHome','title',%lld,NULL)",
-                schema->group_tbl, t->tid, t->group_idx)) != 0) goto rollback_app;
+        if (!t->ps4) {
+            /* PS4 titles live in the library only: the genuine installer writes no MyHome group row */
+            if (db_exec_owned(appdb, sqlite3_mprintf(
+                    "INSERT INTO %s (itemId,groupName,type,idx,lastModifiedDate) VALUES (%Q,'MyHome','title',%lld,NULL)",
+                    schema->group_tbl, t->tid, t->group_idx)) != 0) goto rollback_app;
+        }
     }
     if (db_exec(appdb, "COMMIT") != 0) goto rollback_app;
     goto appinfo_phase;
@@ -1214,16 +1539,16 @@ appinfo_phase:
         if (db_exec_owned(infodb, sqlite3_mprintf(
                 "INSERT INTO tbl_appinfo(titleId,metaDataId,key,val) VALUES (%Q,'prior','_sort_priority',100)", t->tid)) != 0) goto rollback_info;
 
-        for (int i = 0; i < ai.n; i++) {
-            const KV *e = &ai.v[i];
+        for (int i = 0; i < ai->n; i++) {
+            const KV *e = &ai->v[i];
             if (!strcmp(e->key, "#_access_index") || !strcmp(e->key, "#_last_access_time") || !strcmp(e->key, "_sort_priority")) continue;
             char *sql = e->is_str
                 ? sqlite3_mprintf("INSERT INTO tbl_appinfo(titleId,metaDataId,key,val) VALUES (%Q,%Q,%Q,%Q)", t->tid, md, e->key, e->s)
                 : sqlite3_mprintf("INSERT INTO tbl_appinfo(titleId,metaDataId,key,val) VALUES (%Q,%Q,%Q,%lld)", t->tid, md, e->key, e->i);
             if (db_exec_owned(infodb, sql) != 0) goto rollback_info;
         }
-        for (int i = 0; i < cf.n; i++) {
-            const KV *e = &cf.v[i];
+        for (int i = 0; i < cf->n; i++) {
+            const KV *e = &cf->v[i];
             char *sql = e->is_str
                 ? sqlite3_mprintf("INSERT INTO tbl_conceptinfo(local_concept_id,metadata_id,key,val) VALUES (%Q,NULL,%Q,%Q)", t->local_concept_id, e->key, e->s)
                 : sqlite3_mprintf("INSERT INTO tbl_conceptinfo(local_concept_id,metadata_id,key,val) VALUES (%Q,NULL,%Q,%lld)", t->local_concept_id, e->key, e->i);
@@ -1235,7 +1560,8 @@ appinfo_phase:
         char oka[64], oki[64];
         db_integrity(appdb, oka);
         db_integrity(infodb, oki);
-        LOG("%s: RESTORED (%s) db=%s/%s\n", t->tid, t->folder ? (t->image ? "exfat-image" : "folder") : "m2-pkg", oka, oki);
+        LOG("%s: RESTORED (%s) db=%s/%s\n", t->tid,
+            t->ps4 ? "ps4-pkg" : (t->folder ? (t->image ? "exfat-image" : "folder") : "m2-pkg"), oka, oki);
     }
     rc = 0;
     goto out;
@@ -1246,7 +1572,8 @@ rollback_info:
 
 out:
     free(ai_json); free(cf_json);
-    kvs_free(&ai); kvs_free(&cf);
+    if (ai) { kvs_free(ai); free(ai); }
+    if (cf) { kvs_free(cf); free(cf); }
     return rc;
 }
 
@@ -1258,11 +1585,185 @@ static int allowlist_has(const char *tid);
 
 enum { R_SKIPPED = 0, R_RESTORED = 1, R_FAILED = -1 };
 
+/* ---- PS4 fPKG support (app.pkg = PS4 CNT package, metadata in param.sfo) ---- */
+
+static int copy_ps4_entry(const char *dest, Ps4Pkg *p, const Ps4Entry *e) {
+    if (e->size > MAX_INPUT_FILE) return -1;
+    if (mkdir_parent(dest) != 0) return -1;
+    int fd = open(dest, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) { LOG("open %s failed errno=%d\n", dest, errno); return -1; }
+    unsigned char *buf = malloc(65536);
+    if (!buf) { close(fd); unlink(dest); return -1; }
+    int ok = 1;
+    for (uint32_t off = 0; off < e->size; ) {
+        uint32_t n = (e->size - off > 65536) ? 65536 : (e->size - off);
+        if (ps4_read_entry_off(p, e, off, buf, n) != 0) { ok = 0; break; }
+        size_t pos = 0;
+        while (pos < n) {
+            ssize_t w = write(fd, buf + pos, n - pos);
+            if (w <= 0) { ok = 0; break; }
+            pos += (size_t)w;
+        }
+        if (!ok) break;
+        off += n;
+    }
+    free(buf);
+    if (ok) fsync(fd);
+    close(fd);
+    if (!ok) { LOG("write %s failed\n", dest); unlink(dest); return -1; }
+    return 0;
+}
+
+/* Stage the same appmeta files the PS5 installer copies for a PS4 package, plus
+ * /system_data/priv/appmeta/<T>/param.sfo. Returns 0 ok. */
+static int stage_ps4(TitleCtx *t, Ps4Pkg *p) {
+    static const uint32_t appmeta_ids[] = {
+        0x1004, /* pronunciation.xml */
+        0x1006, /* pic1.png        */
+        0x100b, /* shareparam.json */
+        0x100d, /* save_data.png   */
+        0x1200, /* icon0.png       */
+        0x1220, /* pic0.png        */
+        0x1240, /* snd0.at9        */
+        0x1280, /* icon0.dds       */
+        0x12a0, /* pic0.dds        */
+        0x1260, /* changeinfo/changeinfo.xml (stored in a subdirectory) */
+    };
+    long long blocks = 0;
+    int n_files = 0, subdirs = 0;
+    for (int i = 0; i < p->nent; i++) {
+        Ps4Entry *e = &p->ent[i];
+        if (!e->size || (e->flags1 & 0x80000000u) != 0) continue;   /* encrypted entries are not readable */
+        int wanted = 0;
+        for (unsigned k = 0; k < sizeof(appmeta_ids) / sizeof(appmeta_ids[0]); k++) if (e->id == appmeta_ids[k]) { wanted = 1; break; }
+        if (!wanted) continue;
+        const char *rel = NULL;
+        if (e->id == 0x1260) rel = "changeinfo/changeinfo.xml";
+        else if (e->name[0] && !strchr(e->name, '/') && !strstr(e->name, "..")) rel = e->name;
+        if (!rel) continue;
+        char dest[768];
+        snprintf(dest, sizeof(dest), "%s/%s/%s", APPMETA_BASE, t->tid, rel);
+        if (copy_ps4_entry(dest, p, e) == 0) {
+            blocks += (long long)((e->size + 65535u) / 65536u);
+            n_files++;
+            if (strchr(rel, '/')) subdirs = 1;
+        } else {
+            LOG("%s: warning: cannot write %s to appmeta\n", t->tid, rel);
+        }
+    }
+    t->size_other = (blocks + 1 + subdirs) * 65536LL;
+    const Ps4Entry *sfo = ps4_find(p, 0x1000);
+    if (sfo && sfo->size && sfo->size <= 65536 && (sfo->flags1 & 0x80000000u) == 0) {
+        char dst[768];
+        snprintf(dst, sizeof(dst), "%s/%s/param.sfo", SYSMETA_BASE, t->tid);
+        if (copy_ps4_entry(dst, p, sfo) != 0) LOG("%s: warning: cannot write system param.sfo\n", t->tid);
+    }
+    LOG("%s: staged %d metadata files from PS4 package (sizeOtherHdd=%lld)\n", t->tid, n_files, t->size_other);
+    return 0;
+}
+
+/* PS4 param.sfo carries no conceptId (Sony's installer resolves it from PSN). Generate a
+ * stable, collision-free local concept id so all rows reference the same localConceptId. */
+static long long gen_ps4_concept_id(sqlite3 *appdb, const char *tid) {
+    unsigned long long c = 0x40000000ULL | ((unsigned long long)fnv1a32(tid) & 0x3FFFFFFFULL);
+    for (int tries = 0; tries < 4096; tries++, c++) {
+        char *sql = sqlite3_mprintf(
+            "SELECT (SELECT count(*) FROM tbl_contentinfo WHERE conceptId=%lld)+(SELECT count(*) FROM tbl_conceptmetadata WHERE conceptId=%lld)",
+            (long long)c, (long long)c);
+        long long n = -1;
+        int q = sql ? db_scalar(appdb, sql, &n) : -1;
+        sqlite3_free(sql);
+        if (q == 0 && n == 0) return (long long)c;
+    }
+    return -1;
+}
+
+static int process_ps4_pkg(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, const char *tid, const char *pkgpath) {
+    Ps4Pkg p;
+    if (ps4_pkg_open(&p, pkgpath) != 0) {
+        LOG("%s: not a supported PS4 fPKG (%s) - skipped\n", tid, p.error);
+        return R_SKIPPED;
+    }
+    int rc = R_SKIPPED;
+    Sfo sfo;
+    memset(&sfo, 0, sizeof(sfo));
+    unsigned char *sfo_buf = NULL;
+    TitleCtx t;
+    memset(&t, 0, sizeof(t));
+    snprintf(t.tid, sizeof(t.tid), "%s", tid);
+    t.ps4 = 1; t.folder = 0; t.image = 0;
+    t.size = (p.pkg_size > 0 && p.pkg_size < (1ULL << 50)) ? p.pkg_size : p.size;
+    snprintf(t.source, sizeof(t.source), "%s/%s", APP_BASE, tid);
+    if (p.content_type != 0x1a) {
+        LOG("%s: skip PS4 content type 0x%x (not a PS4 game package)\n", tid, p.content_type);
+        goto done;
+    }
+    const Ps4Entry *sfo_e = ps4_find(&p, 0x1000);
+    if (!sfo_e || !sfo_e->size || sfo_e->size > 65536 || (sfo_e->flags1 & 0x80000000u) != 0) {
+        LOG("%s: param.sfo missing, encrypted or too large\n", tid);
+        goto done;
+    }
+    sfo_buf = malloc(sfo_e->size);
+    if (!sfo_buf || ps4_read_entry(&p, sfo_e, sfo_buf, sfo_e->size) != 0) {
+        LOG("%s: cannot read param.sfo\n", tid);
+        rc = R_FAILED;
+        goto done;
+    }
+    if (sfo_parse(sfo_buf, sfo_e->size, &sfo) != 0) {
+        LOG("%s: param.sfo is not a valid PSF file\n", tid);
+        goto done;
+    }
+    {
+        const char *s_tid = sfo_str(&sfo, "TITLE_ID");
+        const char *s_cid = sfo_str(&sfo, "CONTENT_ID");
+        if (!s_tid || strcmp(s_tid, tid) != 0) {
+            LOG("%s: param.sfo TITLE_ID mismatch - skipped\n", tid);
+            goto done;
+        }
+        if (!s_cid || strncmp(s_cid, p.content_id, 36) != 0) {
+            LOG("%s: param.sfo CONTENT_ID does not match the package header - skipped\n", tid);
+            goto done;
+        }
+    }
+    if (fill_ctx_from_sfo(&t, &sfo) != 0) goto done;
+    int exists = title_in_db(appdb, tid);
+    if (exists < 0) { rc = R_FAILED; goto done; }
+    if (exists) {
+        LOG("%s: already registered - skipped\n", tid);
+        goto done;
+    }
+    t.concept_id = gen_ps4_concept_id(appdb, tid);
+    if (t.concept_id <= 0) { LOG("%s: cannot allocate a concept id\n", tid); rc = R_FAILED; goto done; }
+    snprintf(t.local_concept_id, sizeof(t.local_concept_id), "cid:scp:%016llx", (unsigned long long)t.concept_id);
+    {
+        const Ps4Entry *ci = ps4_find(&p, 0x1260);
+        t.has_changeinfo = (ci && ci->size && (ci->flags1 & 0x80000000u) == 0) ? 1 : 0;
+    }
+    stage_ps4(&t, &p);
+    rc = (commit_title(appdb, infodb, schema, &t) == 0) ? R_RESTORED : R_FAILED;
+done:
+    free_ctx_titles(&t);
+    free(sfo_buf);
+    ps4_pkg_close(&p);
+    return rc;
+}
+
 static int process_pkg(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, const char *tid) {
     char pkgpath[512];
     snprintf(pkgpath, sizeof(pkgpath), "%s/%s/app.pkg", APP_BASE, tid);
     struct stat sb;
     if (stat(pkgpath, &sb) != 0 || sb.st_size <= 0) return R_SKIPPED;
+
+    /* PS4 packages start with \x7fCNT at 0x00, PS5 fPKGs with \x7fFIH */
+    {
+        unsigned char magic[4];
+        FILE *mf = fopen(pkgpath, "rb");
+        if (!mf) { LOG("%s: cannot open app.pkg\n", tid); return R_FAILED; }
+        size_t mn = fread(magic, 1, 4, mf);
+        fclose(mf);
+        if (mn == 4 && !memcmp(magic, "\x7f" "CNT", 4))
+            return process_ps4_pkg(appdb, infodb, schema, tid, pkgpath);
+    }
 
     Package p;
     memset(&p, 0, sizeof(p));
@@ -1607,6 +2108,8 @@ int main(void) {
     long long now = (long long)time(NULL);
     snprintf(bdir, sizeof(bdir), "%s/backup-dbr-%lld", BACKUP_BASE, now);
     if (mkpath(bdir) != 0) { LOG("cannot create backup dir %s\n", bdir); return 1; }
+    g_logf = fopen(BACKUP_BASE "/dbr_last_run.log", "w");
+    LOG("ps5-db-restore: run log -> %s/dbr_last_run.log\n", BACKUP_BASE);
     snprintf(bapp, sizeof(bapp), "%s/app.db", bdir);
     snprintf(binf, sizeof(binf), "%s/appinfo.db", bdir);
     if (copy_file(APP_DB, bapp) != 0 || copy_file(APPINFO_DB, binf) != 0) {
@@ -1680,5 +2183,6 @@ int main(void) {
     sqlite3_close(appdb);
     sqlite3_close(infodb);
     LOG("done: restored=%d skipped=%d failed=%d (backup: %s)\n", restored, skipped, failed, bdir);
+    if (g_logf) { fclose(g_logf); g_logf = NULL; }
     return failed ? 2 : 0;
 }

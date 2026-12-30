@@ -27,8 +27,12 @@ static int pkg_read(Package *p,uint64_t offset,void *out,size_t size) {
     return offset<=p->size && size<=p->size-offset && offset<=INT64_MAX &&
         !PKG_SEEK(p->file,(int64_t)offset,SEEK_SET) && fread(out,1,size,p->file)==size;
 }
+/* PS5 titles: PPSA#####.  PS4 titles: four uppercase letters (CUSA, PCAS, BCUS, ...) + 5 digits;
+ * NPXS##### is a native system app, not a game/package we restore. */
 static int title_valid(const char *s) {
-    if(strlen(s)!=9 || memcmp(s,"PPSA",4)) return 0;
+    if(strlen(s)!=9) return 0;
+    for(unsigned i=0;i<4;i++) if(s[i]<'A'||s[i]>'Z') return 0;
+    if(!memcmp(s,"NPXS",4)) return 0;
     for(unsigned i=4;i<9;i++) if(s[i]<'0'||s[i]>'9') return 0;
     return 1;
 }

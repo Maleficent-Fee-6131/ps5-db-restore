@@ -195,3 +195,99 @@ Staging done by the payload for folder/image titles:
 /user/appmeta/<T>/<metadata files>
 /system_data/priv/appmeta/<T>/param.json, trophy2/*.ucp, uds/*.ucp
 ```
+
+---
+
+## PS4 titles (`platform = 1`, M.2 fPKG at `/mnt/ext1/user/app/CUSA#####/app.pkg`)
+
+Reference rows: genuine PS4 installs written by the PS5 package installer on FW 14.42
+(Burnout Paradise Remastered `CUSA10866`, Croc 2 `CUSA58969`); fields below come from
+`param.sfo` (`CATEGORY=gd`), the CNT header and fixed PS4 constants. `<pkg_size>` = CNT
+`pkg_size` (BE64 @0x430).
+
+### app.db — `tbl_contentinfo`
+
+| column | value |
+|---|---|
+| titleId, contentId, titleName, metaDataPath | `<T>`, SFO `CONTENT_ID`, SFO `TITLE`, `/user/appmeta/<T>` |
+| lastAccessTime, promoteTime, installTime | `now` (`YYYY-MM-DD HH:MM:SS.000`) |
+| contentStatus, contentLocation | 0, **0** |
+| ps4parentalLevel | SFO `PARENTAL_LEVEL` |
+| sortPriority, pathInfo, pathInfo2 | 100, 0, 0 |
+| lastAccessIndex | max + 3 |
+| dispLocation, uninstallable | 138, 1 |
+| ps4contentType, ps4disableLiveDetail | 0, 0 |
+| ps4serviceIdAddCont1..7 | SFO `SERVICE_ID_ADDCONT_ADD_1..7` (NULL when empty) |
+| size | `<pkg_size>` |
+| hddLocation, externalHddAppStatus | 0, 0 |
+| mTime | `now + 2 s` |
+| sizeOtherHdd | Σ ceil(appmeta file / 64 KiB)·64 KiB + 64 KiB root + 64 KiB per subfolder |
+| appFormatType | **0** |
+| categoryType | **61440** |
+| ps4Attribute | SFO `ATTRIBUTE` |
+| attributeInternal | 0 |
+| conceptId | synthetic: `0x40000000 | fnv1a32(titleId)`, collision-checked |
+| localConceptId | `cid:scp:%016llx` of conceptId |
+| pprDeeplinkUri / pprHubAppUri | `psgm:play?id=<T>` / `pshome:gamehub?titleId=<T>` |
+| platform | **1** |
+| installStatus, appType, appinfoContentType, packageLocation | 0, 1, 1, 1 |
+| icon0Info / pic0Info | `/user/appmeta/<T>/icon0.png?ts=<now>`, `…/pic0.dds?ts=<now+1>` |
+| discStatus, isTitleDiscInserted, is3rdPartyVideoApp | 0, 0, 0 |
+| primaryTitleSort | **132101** (0x20405) |
+| contentBadgeType | **0** |
+| AppInfoJson | 85–87 keys (see below) |
+| pprAgeLevel, pprAttribute3/4, ps4*x extras, snd0Info, pic1Info, bg*, upgradePs5TitleIdList | NULL |
+
+### app.db — other tables
+
+- `tbl_conceptmetadata`: same columns as the PS5 package row (`contentLocation=1`,
+  `installStatus=66049`, `totalSize = <pkg_size>`, `merged*` times, `ConceptInfoJson` with
+  **26–29 fields**: `concept_id`, `concept_name`, `concept_name_xx` for each SFO `TITLE_xx`,
+  `content_type=2`, `contents_location=1`, `contents_status=1`, `deeplink_uri`,
+  `display_location=138`, `external_hdd_app_status=1`, `hdd_location=1`, `hubapp_uri`,
+  `install_status=66049`, `install_time`, `last_access_date`, `last_access_index`,
+  `metadata_path`, `operation_capability=2`, `path_icon0_info`, `path_icon0_info_time_stamp`,
+  `path_info=0`, `path_info_2=0`, `path_pic0_info`, `path_pic0_info_time_stamp`,
+  `primary_title_id`, `promote_time`, `sort_priority=100`, `sync_index`, `total_size`).
+- `tbl_iconinfo_*` (3 tables): like PS5, but `platform=1`, `primaryTitleSort=4295099397`
+  (0x100020405), `contentBadgeType=0`, `externalLaunchFlag=0` in all three tables.
+- `tbl_concepticoninfo_*` (3 tables): like PS5, but `primaryTitlePlatform=1`.
+- **No MyHome row** in `tbl_group_*` (genuine PS4 installs have none).
+
+### appinfo.db
+
+- `tbl_appinfo`: 3 `prior` rows (`#_access_index`, `#_last_access_time`, `_sort_priority`) +
+  82–84 `prior:internal:1` rows. Key set (PS4): `#_promote_time`,
+  `#_access_index_1b651ec6/47/48`, `#_last_access_time_1b651ec6/47/48`, `#_contents_status`,
+  `#_ctime`, `#_install_time`, `#_mtime`, `#_size`, `#_size_app_only`, `#exit_type`, `APP_TYPE`,
+  `APP_VER` (SFO), `ATTRIBUTE`, `ATTRIBUTE2`, `ATTRIBUTE_INTERNAL=0`, `CATEGORY='gd'`,
+  `CATEGORY_TYPE=61440`, `CONCEPT_ID`, `CONTENT_ID`, `DEEPLINK_URI`, `DISPLAYLOCATION=138`,
+  `DISP_LOCATION_1/2=0`, `DOWNLOAD_DATA_SIZE`, `FORMAT` (`obs`), `HUBAPP_URI`, `METADATA_ID`,
+  `PARENTAL_LEVEL`, `PT_PARAM`, `PUBTOOL_VERSION=0`, `REMOTE_PLAY_KEY_ASSIGN`,
+  `SERVICE_ID_ADDCONT_ADD_1..7`, `SYSTEM_VER`, `TITLE`, `TITLE_xx` (each SFO `TITLE_xx`),
+  `TITLE_ID`, `USER_DEFINED_PARAM_1..4=0`, `VERSION` (SFO), `_app_format_type=0`,
+  `_contents_ext_type=0`, `_contents_location=0`, `_current_slot=0`, `_disable_live_detail=0`,
+  `_external_hdd_app_status=0`, `_hdd_location=0`, `_install_status=0`, `_install_sub_status=1`,
+  `_install_version=1459729233516429313`, `_is_need_calculation_size=0`, `_large_pkg_type=0`,
+  `_local_concept_id`, `_m2_device_id=1`, `_metadata_path`, `_not_install_sub_status=0`,
+  `_org_path=/mnt/ext1/user/app/<T>`, `_path_changeinfo_info` (`INT64_MIN` if the package has
+  `changeinfo/changeinfo.xml`, else 0), `_path_icon0_info=-8070450532247928832`,
+  `_path_icon0_info_time_stamp`, `_path_info=0`, `_path_info_2=0`,
+  `_path_pic0_info=-6917529027641081856`, `_path_pic0_info_time_stamp`,
+  `_path_promotion0_info=0`, `_primary_title_sort=132101`, `_ps_platform=1`, `_size_other_hdd`,
+  `_sort_priority=100`, `_uninstall_recommend_atime`, `_uninstallable=1`, `_view_category=0`,
+  `sync_index`.
+- `tbl_conceptinfo`: the same fields as the PS4 `ConceptInfoJson` (26–29 rows), `metadata_id`
+  NULL.
+- `sync_index`: `new_sync = max(appinfo max sync, concept max sync + 16) + 3`; concept
+  `sync_index = new_sync - 16` (genuine PS4 rows keep this 16 offset).
+
+### Staging for PS4 titles
+
+```
+/user/appmeta/<T>/pronunciation.xml, shareparam.json, save_data.png,
+                  icon0.png, pic0.png, pic1.png, snd0.at9, icon0.dds, pic0.dds,
+                  changeinfo/changeinfo.xml (only if the package ships them, plaintext)
+/system_data/priv/appmeta/<T>/param.sfo
+```
+No `/user/app/<T>` folder, no mount links, no MyHome row.
