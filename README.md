@@ -325,6 +325,7 @@ src/mini_json.h         minimal JSON parser/serializer + string buffer
 dist/ps5_db_restore.elf prebuilt payload
 build.py / Makefile     build scripts
 docs/db-layout.md       tables, columns, JSON blobs written (PS5 + PS4)
+CHANGELOG.md            release history (v0.2.0 PS4 support, v0.1.0 initial release)
 ```
 
 ## Building
