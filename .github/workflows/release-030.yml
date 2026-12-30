@@ -1,0 +1,26 @@
+name: Publish tested v0.3.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-030.yml']
+permissions:
+  contents: write
+  actions: write
+jobs:
+  publish:
+    if: github.event.head_commit.message == 'Release v0.3.0 (tested c88a672)'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          echo 'b5bd77bf57f4dfef86b49908d696a18599e9652f4d6df09956238a50b52aa2de  dist/ps5_db_restore.elf' | sha256sum -c -
+          sed -n '/^## \[v0.3.0\]/,/^## \[v0.2.1\]/p' CHANGELOG.md | sed '1d;$d' > notes.md
+          test -s notes.md
+          if [ "$(gh run view 52810643529 --json status -q .status)" = queued ]; then
+            gh run cancel 52810643529 || echo "Check earlier release status"
+          fi
+          gh release create v0.3.0 dist/ps5_db_restore.elf --target "$GITHUB_SHA" --title "PS5 DB Restore v0.3.0" --latest --notes-file notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}

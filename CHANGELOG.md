@@ -2,9 +2,9 @@
 
 All notable changes to `ps5-db-restore` are documented here.
 
-## [v0.2.2] - 2026-12-30
+## [v0.3.0] - 2026-12-30
 
-PS5 DB Restore v0.2.2 checks both databases before committing each title. A failed write now rolls back the database transaction for that title. Staged files and previously committed titles remain unchanged by rollback.
+PS5 DB Restore v0.3.0 checks both databases before committing each title. A failed write now rolls back the database transaction for that title. Staged files and previously committed titles remain unchanged by rollback.
 
 - Existing registrations without readable AppInfo rows now require manual review.
 - Empty, invalid or unreadable title lists stop processing. A missing list still allows all titles.

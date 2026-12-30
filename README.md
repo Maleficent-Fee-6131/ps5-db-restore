@@ -8,7 +8,7 @@ A *payload* is a small program you run on the console. This one reads game infor
 
 [Download the ELF](dist/ps5_db_restore.elf?raw=true) · [Before you start](#before-you-start) · [Read the results](#read-the-results) · [Technical reference](docs/technical-reference.md)
 
-## v0.2.2 on firmware 14.42
+## v0.3.0 on firmware 14.42
 
 The tester restored a folder game and an exFAT image. A repeat scan made no further changes. Both database checks passed. M.2 package restores and game launches remain unverified for this build. [Full test scope and checksum](CHANGELOG.md)
 
