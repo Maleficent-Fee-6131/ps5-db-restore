@@ -18,7 +18,7 @@ first; every change runs in a transaction and is checked with `PRAGMA integrity_
 line is also written to `/data/ps5upload/dbcopy/dbr_last_run.log` while the payload runs (the
 kernel log ring buffer drops lines quickly).
 
-> **Verification status (all paths verified on hardware, FW 14.42):**
+> **Earlier builds (FW 14.42). See the [v0.2.2 test report](../CHANGELOG.md) for current coverage:**
 > - **PS5 fPKG on M.2**: rows are identical to a genuine M.2 package install and the restored
 >   title (ASTRO BOT, `PPSA21567`) launched from the restored rows.
 > - **PS4 fPKG on M.2**: a PS4 package on the M.2 with no database rows and no `/user/appmeta`
@@ -34,7 +34,7 @@ kernel log ring buffer drops lines quickly).
 >   `/mnt/shadowmnt/..._dc8e3742` and `mount_img.lnk` (`db=ok/ok`), and the game launched through
 >   ShadowMount+.
 >
-> Hardware results above are from the original project notes. Keep the backups. Database transactions do not cover staged files or guarantee a joint rollback of both databases.
+> Hardware results above are from the original project notes. Keep the backups. In v0.2.2 both databases share a transaction per title. Staged files are outside it. WAL mode does not guarantee cross-file atomicity on a crash.
 
 ---
 

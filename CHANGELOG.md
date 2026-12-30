@@ -2,6 +2,20 @@
 
 All notable changes to `ps5-db-restore` are documented here.
 
+## [v0.2.2] - 2026-12-30
+
+PS5 DB Restore v0.2.2 checks both databases before committing each title. A failed write now rolls back the database transaction for that title. Staged files and previously committed titles remain unchanged by rollback.
+
+- Existing registrations without readable AppInfo rows now require manual review.
+- Empty, invalid or unreadable title lists stop processing. A missing list still allows all titles.
+- A rejected list may leave an empty backup directory.
+
+**FW 14.42 hardware report:** Folder and exFAT restores passed, as did a repeat scan, invalid list rejection and both integrity checks. PS4 and PS5 M.2 package restores, launching restored titles and the missing AppInfo case were not tested on hardware with this build.
+
+Back up both databases independently before use. The tool writes to system databases.
+
+Tested binary from source commit c88a672, 3,964,208 bytes. SHA-256 `b5bd77bf57f4dfef86b49908d696a18599e9652f4d6df09956238a50b52aa2de`.
+
 ## [v0.2.1] - 2026-12-30
 
 Bug fix release; all four restore paths are now verified on hardware. Prebuilt ELF:

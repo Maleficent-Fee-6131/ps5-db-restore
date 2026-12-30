@@ -8,6 +8,10 @@ A *payload* is a small program you run on the console. This one reads game infor
 
 [Download the ELF](dist/ps5_db_restore.elf?raw=true) · [Before you start](#before-you-start) · [Read the results](#read-the-results) · [Technical reference](docs/technical-reference.md)
 
+## v0.2.2 on firmware 14.42
+
+The tester restored a folder game and an exFAT image. A repeat scan made no further changes. Both database checks passed. M.2 package restores and game launches remain unverified for this build. [Full test scope and checksum](CHANGELOG.md)
+
 ## Will this help me?
 
 | What you see | What to expect |
@@ -38,7 +42,7 @@ Standalone updates, DLC and PS4 folder or image games are excluded. Folder and i
 3. **Optional:** To limit the run, create `/data/ps5upload/ps5_db_restore_titles.txt` **before** starting. Enter one exact title ID per line, for example `PPSA21567`.
 
 > [!IMPORTANT]
-> If the list is missing, unreadable, empty or contains only comments, the payload considers **all supported titles**. An empty list does not disable processing.
+> A missing list allows all titles. An existing empty, comment-only, unreadable or malformed list stops the run, as do more than 256 entries.
 
 ## Run the payload
 
@@ -67,6 +71,8 @@ In this example, the tool added one entry, skipped six candidates and reported n
 ## Backups and recovery
 
 Before editing, the payload copies `app.db` and `appinfo.db` into a timestamped folder under `/data/ps5upload/dbcopy/backup-dbr-<timestamp>/`. The log shows the exact folder.
+
+An existing registration without any matching appinfo rows is reported for manual review. Both databases now share a transaction per title. This does not roll back staged files or previous titles. Crash atomicity across files is not guaranteed in WAL mode.
 
 Keep both files from the same run together. These copies cover the two databases only. They do not include game data, saves or every metadata file written during a run. If anything looks wrong, preserve the log and backups before another attempt. Do not overwrite live databases while the system is using them.
 
