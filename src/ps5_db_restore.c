@@ -1798,11 +1798,8 @@ static int process_pkg(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, co
         fclose(p.file);
         return R_SKIPPED;
     }
-    if (cflags & 0x40100000u) {
-        LOG("%s: skip patch package (gp) - no base game\n", tid);
-        fclose(p.file);
-        return R_SKIPPED;
-    }
+    /* An updated retail game in user/app is one full package that keeps the patch flag. */
+    if (cflags & 0x40100000u) LOG("%s: package has an update merged in (flags 0x%08x)\n", tid, cflags);
     PkgItem *param_item = NULL;
     for (unsigned i = 0; i < p.count; i++) if (!strcmp(p.items[i].name, "param.json")) { param_item = &p.items[i]; break; }
     if (!param_item || !param_item->size || param_item->size > MAX_PARAM_FILE) {
