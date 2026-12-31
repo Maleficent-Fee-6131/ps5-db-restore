@@ -12,6 +12,8 @@ A *payload* is a small program you run on the console. This one reads game infor
 
 The tester restored a folder game and an exFAT image. A repeat scan made no further changes. Both database checks passed. M.2 package restores and game launches remain unverified for this build. [Full test scope and checksum](CHANGELOG.md)
 
+**Unreleased (source):** The source now also looks for fPKG games on the internal SSD (`/user/app/<TITLE>/app.pkg`). A user reported that this internal-SSD restore works on PS5 firmware **13.60**. The project's own FW 14.42 test has not covered this path yet.
+
 ## Will this help me?
 
 | What you see | What to expect |
@@ -19,14 +21,14 @@ The tester restored a folder game and an exFAT image. A repeat scan made no furt
 | A game disappeared after a reset or database rebuild, but its files are still on the drive | A missing library entry can be recreated if the source is supported. |
 | A game is listed with a blank cover or reports corrupted data | The tool skips titles already registered in the database, even if the entry is incomplete. |
 | A game has a padlock or a licence error | The tool does not change licences or activation. |
-| A game was deleted or the drive was formatted | The original files are required. |
+| A game was deleted or the drive was formatted, or a rebuild erased its internal game files | The original files are required; if `app.pkg` is gone, the entry cannot be restored. |
 | A restored PS4 game is missing from Home | Check Game Library. PS4 entries are added there. |
 
 ## Supported sources
 
 | Game files | Where the tool looks |
 | --- | --- |
-| PS5 and PS4 base games in fPKG format | M.2 expansion SSD only, under `/mnt/ext1/user/app/` |
+| PS5 and PS4 base games in fPKG format | Internal SSD under `/user/app/` and M.2 expansion SSD under `/mnt/ext1/user/app/` |
 | PS5 game folders | Selected folders on M.2, external storage, USB and under `/data` |
 | PS5 games in uncompressed `.exfat` images | Same locations as game folders |
 
@@ -37,7 +39,7 @@ Standalone updates, DLC and PS4 folder or image games are excluded. Folder and i
 > [!WARNING]
 > Running the payload starts the scan and can change system databases immediately. There is no preview or automatic undo. Keep an independent backup before running it.
 
-1. Check the [requirements](docs/technical-reference.md#requirements). You need a PS5 capable of running ELF payloads. The project reports tests on firmware **14.42**. Compatibility with other database layouts is unconfirmed.
+1. Check the [requirements](docs/technical-reference.md#requirements). You need a PS5 capable of running ELF payloads. The project reports tests on firmware **14.42**; a user also reported the internal-SSD restore working on firmware **13.60**. Compatibility with other database layouts is unconfirmed.
 2. Close running games, connect the drive containing the original files and make sure there is free space for backups and metadata.
 3. **Optional:** To limit the run, create `/data/ps5upload/ps5_db_restore_titles.txt` **before** starting. Enter one exact title ID per line, for example `PPSA21567`.
 

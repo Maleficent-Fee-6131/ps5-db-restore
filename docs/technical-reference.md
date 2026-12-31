@@ -2,16 +2,23 @@
 
 [Back to the user guide](../README.md) · Paths below are relative to the repository root.
 
-On start the payload scans for **four kinds of game sources**, detects each title from its metadata
+On start the payload scans for **six kinds of game sources**, detects each title from its metadata
 (`param.json` for PS5, `param.sfo` for PS4), extracts the icons and XMB metadata and writes the
 database rows matching that kind:
 
 | source | where it is found | DB pattern written |
 |---|---|---|
+| **PS5 fPKG on internal SSD** | `/user/app/PPSA#####/app.pkg` (FIH + CNT, `param.json`) | internal package pattern (`contentLocation=0`, `metaDataPath=/user/appmeta/<TITLE>`, appinfo slot `prior:internal:0`, `_org_path=/user/app/<TITLE>`, `_m2_device_id=0`) |
+| **PS4 fPKG on internal SSD** | `/user/app/CUSA#####/app.pkg` (CNT at 0x00, `param.sfo`) | PS4 package pattern with internal paths, appinfo slot `prior:internal:0` and `_m2_device_id=0` |
 | **PS5 fPKG on M.2** | `/mnt/ext1/user/app/PPSA#####/app.pkg` (FIH + CNT, `param.json`) | M.2 package pattern (`contentLocation=0`, `metaDataPath=/user/appmeta/<TITLE>`, appinfo slot `prior:internal:1`) |
 | **PS4 fPKG on M.2** | `/mnt/ext1/user/app/CUSA#####/app.pkg` (CNT at 0x00, `param.sfo`) | PS4 package pattern (`platform=1`, `ps4*` columns, PS4 `AppInfo`/`ConceptInfo` key sets, `prior:internal:1`) |
 | **folder game** | any folder containing `sce_sys/param.json` + `eboot.bin` under the scan roots (`/mnt/ext1`, `/mnt/ext1/homebrew`, `/data/homebrew`, `/mnt/ext0`, `/mnt/usb0…7`, up to 2 subfolder levels) | folder pattern (`contentLocation=2`, `metaDataPath=/user/app/<TITLE>/sce_sys`, appinfo slot `prior:internal:0`) + staging in `/user/app/<TITLE>` + `mount.lnk` |
 | **exFAT image** | any `*.exfat` under the same roots (up to 2 subfolder levels, e.g. `/mnt/usb0/ROMS/*.exfat`) | read **directly from the image** (built-in read-only exFAT reader, no mounting), then folder pattern + `mount.lnk` / `mount_img.lnk` (ShadowMount+ layout) |
+
+> **Unreleased / user-reported:** the internal SSD fPKG paths (`/user/app/<TITLE>/app.pkg`) and
+> their database pattern were added after the v0.3.0 hardware test. A user reported that the
+> internal-SSD restore works on PS5 firmware **13.60**. The project's own FW 14.42 tests have not
+> covered this new path yet.
 
 Existing titles (already in `tbl_contentinfo`) are never modified. Both databases are backed up
 first; every change runs in a transaction and is checked with `PRAGMA integrity_check`. Every log
@@ -40,6 +47,16 @@ kernel log ring buffer drops lines quickly).
 
 ## What it can do
 
+- **PS5 fPKG on internal SSD (unreleased; user-reported working on FW 13.60)**: restore missing `app.db` +
+  `appinfo.db` entries for PS5 packages at `/user/app/<TITLE>/app.pkg` (e.g. after a database
+  rebuild or cache clear that left the package on the internal SSD). Reads the same metadata as
+  the M.2 path and writes the internal package pattern (`contentLocation=0`,
+  `metaDataPath=/user/appmeta/<TITLE>`, appinfo slot `prior:internal:0`,
+  `_org_path=/user/app/<TITLE>`, `_m2_device_id=0`, `sizeOtherHdd=0`).
+- **PS4 fPKG on internal SSD (unreleased; user-reported working on FW 13.60)**: restore missing entries for
+  PS4 full games (`CATEGORY gd`) at `/user/app/CUSA#####/app.pkg`, using the PS4 row set with
+  internal paths (`_org_path=/user/app/<TITLE>`, `_m2_device_id=0`, appinfo slot
+  `prior:internal:0`, `sizeOtherHdd=0`).
 - **PS5 fPKG on M.2**: restore missing `app.db` + `appinfo.db` entries for PS5 full games at
   `/mnt/ext1/user/app/<TITLE>/app.pkg` and extract `param.json`, icons, `playgo-scenario.json` etc.
   into `/user/appmeta/<TITLE>/` and `/system_data/priv/appmeta/<TITLE>/`.
@@ -84,16 +101,22 @@ kernel log ring buffer drops lines quickly).
   `0x20`/`0x26` (PS5 application) and the patch bit `0x40100000` must not be set. For PS4
   packages the CNT content type must be `0x1A` and `param.sfo` `CATEGORY` must be `gd`; PS4
   updates (`gp`), add-ons (`ac`) and licence-only packages are logged and skipped.
-- **PS4 games only as M.2 fPKG packages.** PS4 folder installations, PS4 `.exfat` images and
-  PS4 packages on the internal SSD are not scanned/restored (unchanged: `/mnt/ext1/user/app` is
-  the only package location). A PS4 package needs its encrypted PFS image to stay untouched –
-  only header/SFO metadata is read.
+- **PS4 games only as fPKG packages** (internal `/user/app` or M.2 `/mnt/ext1/user/app`). PS4
+  folder installations and PS4 `.exfat` images are not scanned/restored. A PS4 package needs its
+  encrypted PFS image to stay untouched – only header/SFO metadata is read.
 - **No `.ffpkg` / UFS / PFS images, no ZIP/RAR, no compressed images.** Only plain `.exfat`.
 - **No signature bypass, no license/PlayGo repair, no activation.** fPKG launching needs a
   kernel patch; PSN content/entitlements are not touched.
 - **No automatic rollback.** Restore the backup files manually if needed.
-- **Not for internal SSD titles** (`/user/app` sources registered by Sony's installer are left
-  alone) and `/mnt/ext1` is assumed to be the M.2 mount point.
+- **Internal SSD fPKG search is new.** The project's own tests on FW 14.42 have not covered it
+  yet; a user reported success on FW 13.60. `/user/app/<T>` is only treated
+  as an internal package when a readable `app.pkg` exists there; folder/exFAT registrations staging
+  `sce_sys`/`mount.lnk` without `app.pkg` are skipped by the package scan. Legacy read-only nullfs
+  aliases at `/user/app/<T>` (older PS5-Storage-Restore releases) are skipped and left to the M.2
+  scan. `/mnt/ext1` is assumed to be the M.2 mount point; USB extended storage
+  (`/mnt/ext0/user/app`) package installs are not scanned.
+- **Sony's Rebuild Database can erase internal-storage game data.** If `/user/app/<T>/app.pkg` is
+  gone, the package scan cannot restore that title; the original game data is required.
 - No guarantee for other firmware versions / table schemas. Column sets follow the FW 14.42
   schema.
 - Folder/exFAT `size` is the summed file size of the source (estimate for storage statistics);
@@ -127,8 +150,10 @@ kernel log ring buffer drops lines quickly).
    source in the mounter once so it remounts them (or call the payload and start the title while
    the mounter hook is active – it also reads `mount.lnk`/`mount_img.lnk`).
 4. **Game data already present**:
-   - PS5 fPKGs: `/mnt/ext1/user/app/PPSA#####/app.pkg` (plus PlayGo files `app.pbm/app.json/app.xml/app.crc`)
-   - PS4 fPKGs: `/mnt/ext1/user/app/CUSA#####/app.pkg` (a PS4 fake package with `CATEGORY gd`; the
+   - PS5 fPKGs on internal SSD: `/user/app/PPSA#####/app.pkg`
+   - PS4 fPKGs on internal SSD: `/user/app/CUSA#####/app.pkg`
+   - PS5 fPKGs on M.2: `/mnt/ext1/user/app/PPSA#####/app.pkg` (plus PlayGo files `app.pbm/app.json/app.xml/app.crc`)
+   - PS4 fPKGs on M.2: `/mnt/ext1/user/app/CUSA#####/app.pkg` (a PS4 fake package with `CATEGORY gd`; the
      optional `app.pbm/app.json/app.xml` created by the installer are not required by this payload)
    - folders: `…/sce_sys/param.json`, `…/sce_sys/` metadata, `…/eboot.bin`
    - images: `.exfat` with `sce_sys/param.json` at the image root and `eboot.bin`
@@ -183,6 +208,39 @@ broken hand-built entry:
 
 A mixed state makes `SceLncService` refuse the launch with `0x80940033` (`m_is_pkg` false).
 
+### 1b. fPKG on internal SSD (unreleased; user-reported working on FW 13.60)
+
+At the start of the run the payload scans `/user/app/<TITLE>/app.pkg` for internal-SSD packages,
+**before** the M.2 scan. Only directories with a regular non-empty `app.pkg` are treated as
+packages; `/user/app/<T>` directories used by folder/exFAT registrations (only `sce_sys/`,
+`mount.lnk`, `mount_img.lnk`) are skipped, as are legacy read-only `nullfs` mount aliases at
+`/user/app/<T>` (those are left to the M.2 scan). If a title has `app.pkg` in both places, the
+internal copy wins because it is scanned first; everything already in `app.db` is skipped.
+
+Parsing, metadata staging (`/user/appmeta/<T>/`, `/system_data/priv/appmeta/<T>/`) and the
+transaction/integrity checks are identical to the M.2 path. The database pattern differs only in
+the fields that identify the storage location (taken from an existing internal-install row):
+
+| field | M.2 package | internal SSD package |
+|---|---|---|
+| `tbl_contentinfo.contentLocation`, `packageLocation` | 0, 1 | same |
+| `tbl_contentinfo.metaDataPath`, `icon0Info`, `pic0Info` | `/user/appmeta/<T>…` | same |
+| `tbl_contentinfo.sizeOtherHdd` | computed metadata footprint | **0** |
+| `tbl_conceptmetadata.contentLocation` | 1 | same |
+| `tbl_iconinfo_*` `externalLaunchFlag` | 1/0/0 | **0/0/0** |
+| `tbl_appinfo` `metaDataId` / `AppInfoJson` `METADATA_ID` | `prior:internal:1` | **`prior:internal:0`** |
+| appinfo `_contents_location` | 0 | same |
+| appinfo `_m2_device_id` | 1 | **0** |
+| appinfo `_metadata_path` | `/user/appmeta/<T>` | same |
+| appinfo `_org_path` | `/mnt/ext1/user/app/<T>` | **`/user/app/<T>`** |
+| appinfo `_size_other_hdd` | computed metadata footprint | **0** |
+| `ConceptInfoJson` / `tbl_conceptinfo` | `contents_location=1`, `hdd_location=1`, `external_hdd_app_status=1` | same |
+
+The restore log shows `RESTORED (internal-pkg)` (or `ps4-internal-pkg`) and the scan logs
+`internal SSD: scanned /user/app (N package folder(s))`. A user reported that the internal SSD
+restore works on PS5 firmware **13.60**; the project's own FW 14.42 tests have not covered this
+new path yet.
+
 ### 2. Folder games and exFAT images
 
 Detection:
@@ -227,14 +285,16 @@ Database rows (folder pattern):
   `_m2_device_id=0`, `_contents_location=2`, `_metadata_path=/user/app/<T>/sce_sys`,
   `_size_other_hdd=0`; `tbl_conceptinfo` as above.
 
-A title is restored from only one source. Because fPKGs are scanned first, an M.2 fPKG wins over
-a folder/image with the same title id; everything already in `app.db` is skipped.
+A title is restored from only one source. Because fPKGs are scanned first (internal SSD, then
+M.2), an internal fPKG wins over an M.2 fPKG, and any fPKG wins over a folder/image with the same
+title id; everything already in `app.db` is skipped.
 
-### 3. PS4 fPKG on M.2 (verified on hardware)
+### 3. PS4 fPKG on M.2 (verified on hardware) and internal SSD (user-reported on FW 13.60)
 
 A PS4 game installed by the PS5 package installer lives in `/mnt/ext1/user/app/CUSA#####/app.pkg`
-(or another 4-letter PS4 title prefix). PS4 packages are **not** PS5 FIH packages: the file starts
-directly with the big-endian `\x7fCNT` CNT header.
+(or another 4-letter PS4 title prefix). The same reader also handles
+`/user/app/CUSA#####/app.pkg` on the internal SSD. PS4 packages are **not** PS5 FIH packages: the
+file starts directly with the big-endian `\x7fCNT` CNT header.
 
 1. Header: entry count (`BE32 @0x10`), entry-table offset (`BE32 @0x18`), content id (`0x40`,
    36 chars), DRM type (`0x70`), content type (`BE32 @0x74`, `0x1A` = PS4 game), content flags
@@ -272,6 +332,11 @@ directly with the big-endian `\x7fCNT` CNT header.
    `APP_VER`, `VERSION`, `CATEGORY`, `FORMAT`, `ATTRIBUTE2`, `PT_PARAM`, `SYSTEM_VER`,
    `REMOTE_PLAY_KEY_ASSIGN`, `SERVICE_ID_ADDCONT_ADD_1..7`); `tbl_conceptinfo` 26–29 rows.
    `concept sync_index = appinfo sync_index - 16` like genuine PS4 rows.
+   For an internal SSD package (`/user/app/CUSA#####/app.pkg`) the same PS4 rows are written with
+   the internal package differences: `_org_path=/user/app/<T>`, `_m2_device_id=0`, appinfo slot
+   `prior:internal:0`, `sizeOtherHdd=0` / `_size_other_hdd=0`, and `externalLaunchFlag=0` (already
+   0 for PS4). A user reported the internal SSD restore working on PS5 firmware 13.60; the PS4
+   internal path has not been separately hardware-verified.
 
 ### Why not Sony's installer API?
 

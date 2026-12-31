@@ -2,6 +2,23 @@
 
 All notable changes to `ps5-db-restore` are documented here.
 
+## [Unreleased]
+
+- Search the internal SSD as well as the M.2 for fPKG packages: `/user/app/<TITLE>/app.pkg`
+  (PS5 and PS4) is now scanned before `/mnt/ext1/user/app/<TITLE>/app.pkg`. Useful after a database
+  rebuild or cache clear when the package still exists on the internal SSD.
+- Internal-SSD packages write the internal package pattern: `contentLocation=0`,
+  `metaDataPath=/user/appmeta/<TITLE>`, appinfo slot `prior:internal:0`,
+  `_org_path=/user/app/<TITLE>`, `_m2_device_id=0`, `sizeOtherHdd`/`_size_other_hdd=0`,
+  `externalLaunchFlag=0/0/0`. M.2, folder and exFAT rows are unchanged. If a title exists on both
+  drives, the internal copy wins; titles already in `app.db` are skipped.
+- `/user/app` folders used only by folder/exFAT registrations (no `app.pkg`) and legacy read-only
+  `nullfs` aliases are skipped by the internal package scan.
+- A user reported that the internal SSD fPKG restore works on PS5 firmware **13.60**. The
+  project's own FW 14.42 tests have not covered this new path yet.
+- Sony's Rebuild Database can erase the internal game files; if `app.pkg` is gone it cannot be
+  restored.
+
 ## [v0.3.0] - 2026-12-30
 
 PS5 DB Restore v0.3.0 checks both databases before committing each title. A failed write now rolls back the database transaction for that title. Staged files and previously committed titles remain unchanged by rollback.

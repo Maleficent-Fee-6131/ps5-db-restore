@@ -1,10 +1,12 @@
 /* ps5-db-restore — rebuild missing PS5 / PS4 game entries in app.db / appinfo.db.
  *
  * Finds games in these forms and restores the database rows + XMB metadata for each:
- *   1. PS5 fPKG on M.2:  /mnt/ext1/user/app/<TITLE>/app.pkg (FIH+CNT, param.json) -> M.2 package pattern
- *   2. PS4 fPKG on M.2:  /mnt/ext1/user/app/<TITLE>/app.pkg (CNT at 0, param.sfo) -> PS4 package pattern
- *   3. folder games:     <dir>/sce_sys/param.json + <dir>/eboot.bin (PS5)         -> folder pattern + mount.lnk
- *   4. exFAT images:     <file>.exfat (read directly, no mounting, PS5)           -> folder pattern + mount.lnk/mount_img.lnk
+ *   1. PS5 fPKG on internal SSD: /user/app/<TITLE>/app.pkg (FIH+CNT, param.json) -> internal package pattern
+ *   2. PS4 fPKG on internal SSD: /user/app/<TITLE>/app.pkg (CNT at 0, param.sfo) -> PS4 internal package pattern
+ *   3. PS5 fPKG on M.2:  /mnt/ext1/user/app/<TITLE>/app.pkg (FIH+CNT, param.json) -> M.2 package pattern
+ *   4. PS4 fPKG on M.2:  /mnt/ext1/user/app/<TITLE>/app.pkg (CNT at 0, param.sfo) -> PS4 M.2 package pattern
+ *   5. folder games:     <dir>/sce_sys/param.json + <dir>/eboot.bin (PS5)         -> folder pattern + mount.lnk
+ *   6. exFAT images:     <file>.exfat (read directly, no mounting, PS5)           -> folder pattern + mount.lnk/mount_img.lnk
  *
  * Existing titles (already in tbl_contentinfo) are never touched. Backups of both databases are
  * written to /data/ps5upload/dbcopy/backup-dbr-<epoch>/ before anything is changed. Every log
@@ -21,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/mount.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
@@ -166,6 +169,14 @@ static int ends_with_ci(const char *s, const char *suffix) {
     size_t ls = strlen(s), lf = strlen(suffix);
     if (ls < lf) return 0;
     return name_ieq(s + ls - lf, suffix);
+}
+
+/* Old PS5-Storage-Restore builds mounted M.2/USB titles read-only at /user/app/<T> via nullfs.
+ * Such an app.pkg is not an internal install; let the real drive scan handle it. */
+static int is_nullfs_mount(const char *path) {
+    struct statfs sfs;
+    if (statfs(path, &sfs) != 0) return 0;
+    return !strcmp(sfs.f_fstypename, "nullfs");
 }
 
 static int appmeta_item(const char *name) {
@@ -546,8 +557,9 @@ static const char *const LANG[31] = {
 
 typedef struct {
     char tid[16];
-    int folder;                 /* 0 = M.2 fPKG package, 1 = folder / exFAT image */
+    int folder;                 /* 0 = fPKG package (internal or M.2), 1 = folder / exFAT image */
     int image;                  /* folder==1: 1 = backed by .exfat image */
+    int internal;               /* folder==0: 1 = internal SSD package (/user/app), 0 = M.2 (/mnt/ext1/user/app) */
     int ps4;                    /* 1 = PS4 fPKG (CNT at 0x00, param.sfo) */
     int has_changeinfo;         /* PS4: package ships changeinfo/changeinfo.xml */
     long long pt_param, rp_key; /* PS4 param.sfo PT_PARAM / REMOTE_PLAY_KEY_ASSIGN */
@@ -670,7 +682,10 @@ static int fill_ctx_from_param(TitleCtx *t, const char *ptext, mj_val **root_out
         snprintf(t->org_path, sizeof(t->org_path), "%s/%s", USER_APP_BASE, t->tid);
     } else {
         snprintf(t->metadata_path, sizeof(t->metadata_path), "%s/%s", APPMETA_BASE, t->tid);
-        snprintf(t->org_path, sizeof(t->org_path), "/mnt/ext1/user/app/%s", t->tid);
+        if (t->internal)
+            snprintf(t->org_path, sizeof(t->org_path), "%s/%s", USER_APP_BASE, t->tid);
+        else
+            snprintf(t->org_path, sizeof(t->org_path), "%s/%s", APP_BASE, t->tid);
     }
     t->now = (long long)time(NULL);
     fmt_time(t->now, t->nows);
@@ -734,7 +749,10 @@ static int fill_ctx_from_sfo(TitleCtx *t, const Sfo *sfo) {
     snprintf(t->dl, sizeof(t->dl), "psgm:play?id=%s", t->tid);
     snprintf(t->hub, sizeof(t->hub), "pshome:gamehub?titleId=%s", t->tid);
     snprintf(t->metadata_path, sizeof(t->metadata_path), "%s/%s", APPMETA_BASE, t->tid);
-    snprintf(t->org_path, sizeof(t->org_path), "/mnt/ext1/user/app/%s", t->tid);
+    if (t->internal)
+        snprintf(t->org_path, sizeof(t->org_path), "%s/%s", USER_APP_BASE, t->tid);
+    else
+        snprintf(t->org_path, sizeof(t->org_path), "%s/%s", APP_BASE, t->tid);
     t->now = (long long)time(NULL);
     fmt_time(t->now, t->nows);
     fmt_time(t->now + 2, t->mtime_s);
@@ -777,7 +795,8 @@ static void kvs_free(KVS *k) {
 /* 113 keys of the AppInfo blob; appinfo.db keeps 110 of them (minus the 3 'prior' keys). */
 static void build_ai_kv(const TitleCtx *t, KVS *k) {
     char key[32];
-    const char *md = t->folder ? "prior:internal:0" : "prior:internal:1";
+    /* Folder/exFAT and internal-SSD packages use slot 0; M.2 packages use slot 1. */
+    const char *md = (t->folder || t->internal) ? "prior:internal:0" : "prior:internal:1";
     kv_i(k, "#_access_index", t->new_access);
     kv_i(k, "#_access_index_1b651ec6", t->app_u1);
     kv_i(k, "#_access_index_1b651ec7", t->app_u2);
@@ -847,7 +866,7 @@ static void build_ai_kv(const TitleCtx *t, KVS *k) {
     kv_i(k, "_is_need_calculation_size", 0);
     kv_i(k, "_large_pkg_type", 0);
     kv_s(k, "_local_concept_id", t->local_concept_id);
-    kv_i(k, "_m2_device_id", t->folder ? 0 : 1);
+    kv_i(k, "_m2_device_id", (t->folder || t->internal) ? 0 : 1);
     kv_s(k, "_metadata_path", t->metadata_path);
     kv_i(k, "_not_install_sub_status", 0);
     kv_s(k, "_org_path", t->org_path);
@@ -861,7 +880,7 @@ static void build_ai_kv(const TitleCtx *t, KVS *k) {
     kv_i(k, "_path_promotion0_info", 0);
     kv_i(k, "_primary_title_sort", 197637);
     kv_i(k, "_ps_platform", 0);
-    kv_i(k, "_size_other_hdd", t->folder ? 0 : t->size_other);
+    kv_i(k, "_size_other_hdd", (t->folder || t->internal) ? 0 : t->size_other);
     kv_i(k, "_sort_priority", 100);
     kv_s(k, "_uninstall_recommend_atime", t->mtime_s);
     kv_i(k, "_uninstallable", 1);
@@ -904,7 +923,7 @@ static void build_ai_kv_ps4(const TitleCtx *t, KVS *k) {
     kv_i(k, "DOWNLOAD_DATA_SIZE", t->dds);
     kv_s(k, "FORMAT", t->format);
     kv_s(k, "HUBAPP_URI", t->hub);
-    kv_s(k, "METADATA_ID", "prior:internal:1");
+    kv_s(k, "METADATA_ID", t->internal ? "prior:internal:0" : "prior:internal:1");
     kv_i(k, "PARENTAL_LEVEL", t->parental);
     kv_i(k, "PT_PARAM", t->pt_param);
     kv_i(k, "PUBTOOL_VERSION", 0);
@@ -940,7 +959,7 @@ static void build_ai_kv_ps4(const TitleCtx *t, KVS *k) {
     kv_i(k, "_is_need_calculation_size", 0);
     kv_i(k, "_large_pkg_type", 0);
     kv_s(k, "_local_concept_id", t->local_concept_id);
-    kv_i(k, "_m2_device_id", 1);
+    kv_i(k, "_m2_device_id", t->internal ? 0 : 1);
     kv_s(k, "_metadata_path", t->metadata_path);
     kv_i(k, "_not_install_sub_status", 0);
     kv_s(k, "_org_path", t->org_path);
@@ -954,7 +973,7 @@ static void build_ai_kv_ps4(const TitleCtx *t, KVS *k) {
     kv_i(k, "_path_promotion0_info", 0);
     kv_i(k, "_primary_title_sort", 132101);
     kv_i(k, "_ps_platform", 1);
-    kv_i(k, "_size_other_hdd", t->size_other);
+    kv_i(k, "_size_other_hdd", t->internal ? 0 : t->size_other);
     kv_i(k, "_sort_priority", 100);
     kv_s(k, "_uninstall_recommend_atime", t->mtime_s);
     kv_i(k, "_uninstallable", 1);
@@ -1174,7 +1193,8 @@ static int stage_pkg(TitleCtx *t, Package *p) {
         }
     }
     t->size_other = size_other + 65536;
-    LOG("%s: extracted %d metadata files (sizeOtherHdd=%lld)\n", t->tid, n_appmeta, t->size_other);
+    LOG("%s: extracted %d metadata files (sizeOtherHdd=%lld)\n", t->tid, n_appmeta,
+        t->internal ? 0LL : t->size_other);
     return 0;
 }
 
@@ -1407,7 +1427,7 @@ static int commit_title(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, T
     KVS *cf = calloc(1, sizeof(KVS));
     char *ai_json = NULL, *cf_json = NULL;
     int rc = -1;
-    const char *md = t->folder ? "prior:internal:0" : "prior:internal:1";
+    const char *md = (t->folder || t->internal) ? "prior:internal:0" : "prior:internal:1";
     if (!ai || !cf) { LOG("%s: out of memory\n", t->tid); goto out; }
 
     if (db_exec(appdb, "BEGIN IMMEDIATE") != 0) goto out;
@@ -1478,7 +1498,7 @@ static int commit_title(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, T
                     t->tid, t->content_id, t->title, t->metadata_path, t->nows,
                     t->parental, t->new_access, (long long)t->size, t->nows, t->nows,
                     svc_lit[0], svc_lit[1], svc_lit[2], svc_lit[3], svc_lit[4], svc_lit[5], svc_lit[6],
-                    t->mtime_s, t->size_other, t->attr, t->concept_id, t->local_concept_id, t->dl, t->hub,
+                    t->mtime_s, t->internal ? 0 : t->size_other, t->attr, t->concept_id, t->local_concept_id, t->dl, t->hub,
                     t->icon0, t->pic0, ai_json)) : -1;
             for (int i = 0; i < 7; i++) sqlite3_free(svc_lit[i]);
             if (r != 0) goto rollback_app;
@@ -1486,7 +1506,7 @@ static int commit_title(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, T
             if (db_exec_owned(appdb, sqlite3_mprintf(SQL_CONTENTINFO,
                     t->tid, t->content_id, t->title, t->metadata_path, t->nows,
                     t->folder ? 2 : 0, t->new_access, (long long)t->size, t->nows, t->nows, t->mtime_s,
-                    t->folder ? 0 : t->size_other, (int)t->cat_type, t->attr3, t->attr4, t->concept_id,
+                    (t->folder || t->internal) ? 0 : t->size_other, (int)t->cat_type, t->attr3, t->attr4, t->concept_id,
                     t->local_concept_id, t->dl, t->hub, t->icon0, t->pic0,
                     t->age_json, (int)t->badge, ai_json)) != 0) goto rollback_app;
         }
@@ -1513,7 +1533,7 @@ static int commit_title(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, T
                         schema->cicon_tbl[i], t->local_concept_id, t->concept_id, t->title, t->icon_idx[i],
                         t->tid, t->title, t->nows, t->nows, t->dl, t->hub, t->metadata_path, t->icon0, t->pic0)) != 0) goto rollback_app;
             } else {
-                int extflag = (!t->folder && i == 0) ? 1 : 0;
+                int extflag = (!t->folder && !t->internal && i == 0) ? 1 : 0;
                 if (db_exec_owned(appdb, sqlite3_mprintf(SQL_ICONINFO,
                         schema->icon_tbl[i], t->tid, t->title, t->local_concept_id, t->concept_id, t->nows, t->icon_idx[i],
                         t->nows, t->nows, extflag, t->dl, t->hub, (int)t->badge, t->content_id)) != 0) goto rollback_app;
@@ -1566,7 +1586,9 @@ static int commit_title(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, T
         }
         if (db_exec(appdb, "COMMIT") != 0) goto rollback_app;
         LOG("%s: RESTORED (%s) db=%s/%s\n", t->tid,
-            t->ps4 ? "ps4-pkg" : (t->folder ? (t->image ? "exfat-image" : "folder") : "m2-pkg"), oka, oki);
+            t->ps4 ? (t->internal ? "ps4-internal-pkg" : "ps4-pkg")
+                   : (t->folder ? (t->image ? "exfat-image" : "folder")
+                                : (t->internal ? "internal-pkg" : "m2-pkg")), oka, oki);
     }
     rc = 0;
     goto out;
@@ -1663,7 +1685,8 @@ static int stage_ps4(TitleCtx *t, Ps4Pkg *p) {
         snprintf(dst, sizeof(dst), "%s/%s/param.sfo", SYSMETA_BASE, t->tid);
         if (copy_ps4_entry(dst, p, sfo) != 0) LOG("%s: warning: cannot write system param.sfo\n", t->tid);
     }
-    LOG("%s: staged %d metadata files from PS4 package (sizeOtherHdd=%lld)\n", t->tid, n_files, t->size_other);
+    LOG("%s: staged %d metadata files from PS4 package (sizeOtherHdd=%lld)\n", t->tid, n_files,
+        t->internal ? 0LL : t->size_other);
     return 0;
 }
 
@@ -1683,7 +1706,8 @@ static long long gen_ps4_concept_id(sqlite3 *appdb, const char *tid) {
     return -1;
 }
 
-static int process_ps4_pkg(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, const char *tid, const char *pkgpath) {
+static int process_ps4_pkg(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, const char *tid,
+                           const char *pkgpath, int internal) {
     Ps4Pkg p;
     if (ps4_pkg_open(&p, pkgpath) != 0) {
         LOG("%s: not a supported PS4 fPKG (%s) - skipped\n", tid, p.error);
@@ -1696,9 +1720,9 @@ static int process_ps4_pkg(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema
     TitleCtx t;
     memset(&t, 0, sizeof(t));
     snprintf(t.tid, sizeof(t.tid), "%s", tid);
-    t.ps4 = 1; t.folder = 0; t.image = 0;
+    t.ps4 = 1; t.folder = 0; t.image = 0; t.internal = internal;
     t.size = (p.pkg_size > 0 && p.pkg_size < (1ULL << 50)) ? p.pkg_size : p.size;
-    snprintf(t.source, sizeof(t.source), "%s/%s", APP_BASE, tid);
+    snprintf(t.source, sizeof(t.source), "%s/%s", internal ? USER_APP_BASE : APP_BASE, tid);
     if (p.content_type != 0x1a) {
         LOG("%s: skip PS4 content type 0x%x (not a PS4 game package)\n", tid, p.content_type);
         goto done;
@@ -1744,6 +1768,8 @@ static int process_ps4_pkg(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema
         const Ps4Entry *ci = ps4_find(&p, 0x1260);
         t.has_changeinfo = (ci && ci->size && (ci->flags1 & 0x80000000u) == 0) ? 1 : 0;
     }
+    LOG("%s: restoring %s PS4 package from %s (%llu bytes)\n", tid, internal ? "internal" : "M.2",
+        pkgpath, (unsigned long long)t.size);
     stage_ps4(&t, &p);
     rc = (commit_title(appdb, infodb, schema, &t) == 0) ? R_RESTORED : R_FAILED;
 done:
@@ -1753,9 +1779,9 @@ done:
     return rc;
 }
 
-static int process_pkg(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, const char *tid) {
+static int process_pkg(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, const char *tid, int internal) {
     char pkgpath[512];
-    snprintf(pkgpath, sizeof(pkgpath), "%s/%s/app.pkg", APP_BASE, tid);
+    snprintf(pkgpath, sizeof(pkgpath), "%s/%s/app.pkg", internal ? USER_APP_BASE : APP_BASE, tid);
     struct stat sb;
     if (stat(pkgpath, &sb) != 0 || sb.st_size <= 0) return R_SKIPPED;
 
@@ -1767,7 +1793,7 @@ static int process_pkg(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, co
         size_t mn = fread(magic, 1, 4, mf);
         fclose(mf);
         if (mn == 4 && !memcmp(magic, "\x7f" "CNT", 4))
-            return process_ps4_pkg(appdb, infodb, schema, tid, pkgpath);
+            return process_ps4_pkg(appdb, infodb, schema, tid, pkgpath, internal);
     }
 
     Package p;
@@ -1821,8 +1847,8 @@ static int process_pkg(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, co
     TitleCtx t;
     memset(&t, 0, sizeof(t));
     snprintf(t.tid, sizeof(t.tid), "%s", tid);
-    t.folder = 0; t.image = 0; t.size = p.size;
-    snprintf(t.source, sizeof(t.source), "%s/%s", APP_BASE, tid);
+    t.folder = 0; t.image = 0; t.internal = internal; t.size = p.size;
+    snprintf(t.source, sizeof(t.source), "%s/%s", internal ? USER_APP_BASE : APP_BASE, tid);
     mj_val *root = NULL;
     int fill = fill_ctx_from_param(&t, ptext, &root);
     free(ptext);
@@ -1835,6 +1861,8 @@ static int process_pkg(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, co
         free_ctx_titles(&t); mj_free(root); fclose(p.file);
         return R_SKIPPED;
     }
+    LOG("%s: restoring %s PS5 package from %s (%llu bytes)\n", tid, internal ? "internal" : "M.2",
+        pkgpath, (unsigned long long)t.size);
     stage_pkg(&t, &p);
     fclose(p.file); p.file = NULL;
     int rc = commit_title(appdb, infodb, schema, &t);
@@ -2115,15 +2143,48 @@ static int allowlist_has(const char *tid) {
     return 0;
 }
 
+/* Scan a user/app directory for <TITLE>/app.pkg packages. Internal SSD first: /user/app also
+ * holds folder/exFAT registrations (no app.pkg), which are skipped here and left to the folder
+ * scan, and legacy read-only nullfs aliases, which are left to the M.2 scan. */
+static void scan_pkg_dir(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, const char *base,
+                         int internal, int *restored, int *skipped, int *failed) {
+    DIR *d = opendir(base);
+    if (!d) {
+        LOG("note: %s not present (no %s fPKGs scanned)\n", base, internal ? "internal SSD" : "M.2");
+        return;
+    }
+    int candidates = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        const char *name = de->d_name;
+        if (name[0] == '.' || !title_valid(name) || !allowlist_has(name)) continue;
+        if (internal) {
+            char dir[512], pkg[600];
+            struct stat dsb, psb;
+            snprintf(dir, sizeof(dir), "%s/%s", base, name);
+            if (lstat(dir, &dsb) != 0 || !S_ISDIR(dsb.st_mode)) continue;
+            if (is_nullfs_mount(dir)) continue;
+            snprintf(pkg, sizeof(pkg), "%s/app.pkg", dir);
+            if (stat(pkg, &psb) != 0 || !S_ISREG(psb.st_mode) || psb.st_size <= 0) continue;
+            candidates++;
+        }
+        int r = process_pkg(appdb, infodb, schema, name, internal);
+        if (r == R_RESTORED) (*restored)++;
+        else if (r == R_FAILED) (*failed)++;
+        else (*skipped)++;
+    }
+    closedir(d);
+    if (internal) LOG("internal SSD: scanned %s (%d package folder(s))\n", base, candidates);
+}
+
 /* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
 int main(void) {
     kernel_set_ucred_authid(-1, 0x4800000000000006ULL);
-    LOG("ps5-db-restore: scanning %s + folders + .exfat images\n", APP_BASE);
-
-
+    LOG("ps5-db-restore: scanning internal SSD %s + M.2 %s + folders + .exfat images\n",
+        USER_APP_BASE, APP_BASE);
 
     char bdir[256], bapp[320], binf[320];
     long long now = (long long)time(NULL);
@@ -2166,23 +2227,9 @@ int main(void) {
 
     int restored = 0, skipped = 0, failed = 0;
 
-    /* ---- 1) M.2 fPKGs ---- */
-    DIR *d = opendir(APP_BASE);
-    if (d) {
-        struct dirent *de;
-        while ((de = readdir(d)) != NULL) {
-            const char *name = de->d_name;
-            if (name[0] == '.' || !title_valid(name)) continue;
-            if (!allowlist_has(name)) continue;
-            int r = process_pkg(appdb, infodb, &schema, name);
-            if (r == R_RESTORED) restored++;
-            else if (r == R_FAILED) failed++;
-            else skipped++;
-        }
-        closedir(d);
-    } else {
-        LOG("note: %s not present (no M.2 fPKGs scanned)\n", APP_BASE);
-    }
+    /* ---- 1) fPKGs: internal SSD first (wins if a title exists in both places), then M.2 ---- */
+    scan_pkg_dir(appdb, infodb, &schema, USER_APP_BASE, 1, &restored, &skipped, &failed);
+    scan_pkg_dir(appdb, infodb, &schema, APP_BASE, 0, &restored, &skipped, &failed);
 
     /* ---- 2) folder games + .exfat images ---- */
     static const char *const SCAN_ROOTS[] = {

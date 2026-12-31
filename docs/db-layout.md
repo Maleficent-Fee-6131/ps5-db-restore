@@ -1,7 +1,7 @@
 # Database layout written by ps5-db-restore
 
 The tables/columns below describe the **M.2 fPKG package pattern** first; the differences for the
-**folder / exFAT-image pattern** are listed at the end.
+**internal SSD package pattern** and the **folder / exFAT-image pattern** are listed afterwards.
 
 All rows below follow the pattern of a genuine PS5 **M.2 package installation**
 (content on extended storage, `/mnt/ext1/user/app/<TITLE>/app.pkg`), verified on FW 14.42.
@@ -156,6 +156,29 @@ Field order: `concept_id`, `concept_name`, `concept_name_00…concept_name_09`,
 
 ---
 
+## Internal SSD package pattern (differences)
+
+Used for PS5/PS4 packages at `/user/app/<T>/app.pkg`. Same rows as the M.2 package pattern, with
+these differences (taken from an existing internal-install row; a user reported the internal-SSD
+restore working on PS5 firmware 13.60, while the project's FW 14.42 tests have not covered it yet):
+
+| place | M.2 fPKG | internal SSD fPKG |
+|---|---|---|
+| `tbl_contentinfo.sizeOtherHdd` | computed metadata footprint | **0** |
+| `tbl_iconinfo_*` `externalLaunchFlag` | 1/0/0 | **0/0/0** |
+| `AppInfoJson` / `tbl_appinfo` slot | `prior:internal:1` | **`prior:internal:0`** |
+| appinfo `_m2_device_id` | 1 | **0** |
+| appinfo `_org_path` | `/mnt/ext1/user/app/<T>` | **`/user/app/<T>`** |
+| appinfo `_size_other_hdd` | computed metadata footprint | **0** |
+
+Unchanged: `contentLocation=0`, `metaDataPath=/user/appmeta/<T>`, `packageLocation=1`,
+`hddLocation=0`, `externalHddAppStatus=0`, `icon0Info`/`pic0Info`, `size` = package size, and all
+`ConceptInfo` fields (`contentLocation=1`, `hdd_location=1`, `external_hdd_app_status=1`,
+`contents_location=1`, `metadata_path=/user/appmeta/<T>`). PS4 internal packages use the PS4 row
+set with the same internal differences.
+
+---
+
 ## Folder / exFAT-image pattern (differences)
 
 Used for folder games (`<dir>/sce_sys/param.json` + `eboot.bin`) and `.exfat` images. Same
@@ -291,3 +314,8 @@ Reference rows: genuine PS4 installs written by the PS5 package installer on FW 
 /system_data/priv/appmeta/<T>/param.sfo
 ```
 No `/user/app/<T>` folder, no mount links, no MyHome row.
+
+For an internal SSD PS4 package (`/user/app/<T>/app.pkg`) the same PS4 rows are used with the
+internal-package differences above (`sizeOtherHdd=0`, `_size_other_hdd=0`,
+`_org_path=/user/app/<T>`, `_m2_device_id=0`, appinfo slot `prior:internal:0`). This internal PS4
+path has not been separately hardware-verified yet.
