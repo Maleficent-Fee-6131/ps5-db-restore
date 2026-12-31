@@ -64,7 +64,7 @@ All other columns (`ps4*`, `snd0Info`, `pic1Info`, `bg*`, `upgradePs5TitleIdList
 ### `tbl_iconinfo_<user id>` (one table per local user)
 
 The suffix is the local user ID as a 10-digit decimal number. The AppInfo keys use the same ID as 8 hex digits.
-One row per title in each user table:
+The payload supports 1-16 local users and writes one row per title in each user table:
 titleId, titleName, localConceptId, conceptId, lastAccessTime=now,
 lastAccessIndex = max(table)+3, recentActivityDatePlayedOrInstalled=now, installedDate=now,
 installStatus=2, dispLocation=138, visible=1, externalLaunchFlag = 1 for the first (lowest) table, else 0,
@@ -274,7 +274,7 @@ Reference rows: genuine PS4 installs written by the PS5 package installer on FW 
   `path_info=0`, `path_info_2=0`, `path_pic0_info`, `path_pic0_info_time_stamp`,
   `primary_title_id`, `promote_time`, `sort_priority=100`, `sync_index`, `total_size`).
 - `tbl_iconinfo_*` (one table per local user): like PS5, but `platform=1`, `primaryTitleSort=4295099397`
-  (0x100020405), `contentBadgeType=0`, `externalLaunchFlag=0` in all three tables.
+  (0x100020405), `contentBadgeType=0`, `externalLaunchFlag=0` in all user tables.
 - `tbl_concepticoninfo_*` (one table per local user): like PS5, but `primaryTitlePlatform=1`.
 - **No MyHome row** in `tbl_group_*` (genuine PS4 installs have none).
 

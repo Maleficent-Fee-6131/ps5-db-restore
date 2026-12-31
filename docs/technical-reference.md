@@ -80,7 +80,9 @@ kernel log ring buffer drops lines quickly).
   `mount.lnk` → `/mnt/shadowmnt/<name>_<fnv1a32(image path)>` and `mount_img.lnk` → image path
   (exactly what ShadowMount+ writes, so its launch hook can mount the image on demand).
 - Idempotent: titles already in `app.db` are skipped and their files untouched.
-- Table names with per-console suffixes (`tbl_iconinfo_0459611846`, …) are discovered dynamically.
+- Table names with per-console suffixes (`tbl_iconinfo_0459611846`, ...) are discovered dynamically:
+  one `tbl_iconinfo_<userid>` / `tbl_concepticoninfo_<userid>` pair per local user (1-16 users),
+  with the user IDs read from the table names for the AppInfo keys.
 - Backup of `app.db` and `appinfo.db` to `/data/ps5upload/dbcopy/backup-dbr-<epoch>/` before
   anything is written; transactions + `PRAGMA integrity_check` per title; progress in the kernel
   log with prefix `[DBR]`.
@@ -116,8 +118,11 @@ kernel log ring buffer drops lines quickly).
   (`/mnt/ext0/user/app`) package installs are not scanned.
 - **Sony's Rebuild Database can erase internal-storage game data.** If `/user/app/<T>/app.pkg` is
   gone, the package scan cannot restore that title; the original game data is required.
-- No guarantee for other firmware versions / table schemas. Column sets follow the FW 14.42
-  schema.
+- No guarantee for other firmware versions / table schemas. The startup code supports PS5 FW
+  14.00-14.42 (including 14.10); optional database columns missing on another firmware are skipped
+  and the appinfo tables are checked before writing. The project's own hardware tests are on FW
+  14.42, plus a user report on 13.60; **FW 14.10 has not been tested by the project yet.** The
+  running firmware version is written to the run log at startup.
 - Folder/exFAT `size` is the summed file size of the source (estimate for storage statistics);
   `pprAttribute3/4` use the `attribute3/4 << 16` convention of the verified fPKG rows.
 - Folder/exFAT entries use the same 113-key AppInfo / 56-field ConceptInfo layout as the verified
@@ -139,7 +144,9 @@ kernel log ring buffer drops lines quickly).
 ## Requirements
 
 1. **Jailbroken PS5** with payload execution (payload loader such as Payload Manager `pldmgr` /
-   `elfldr` / ElNino+autoloader) on a firmware with a compatible schema – tested target **FW 14.42**.
+   `elfldr` / ElNino+autoloader) on a firmware with a compatible schema. Tested target **FW 14.42**;
+   the startup code also knows FW 14.00-14.42 including **14.10** (not yet tested by the project),
+   and a user reported success on 13.60.
 2. **Kernel patch** for fPKG launching (`kstuff` / `kstuff-ng`, tested with
    `kstuff-ng 1.06.3` / `ElKerninoStuff 0.1.8`).
 3. **For folder and exFAT-image titles:** a mounter that handles `/user/app/<TITLE>/mount.lnk`
@@ -189,8 +196,8 @@ For each `/mnt/ext1/user/app/PPSA#####` with `app.pkg`:
      MyHome row in `tbl_group_*`.
    - **appinfo.db**: `tbl_appinfo` 3 `prior` rows + 110 `prior:internal:1` rows =
      113-key AppInfo set minus the 3 prior keys; `tbl_conceptinfo` 56 rows.
-   - Counters: `lastAccessIndex = max+3` (+1/+2 for the three profile columns), per-table icon
-     counter `max+3`, `sync_index = max+3` (concept = −1), MyHome `idx = max+1`.
+   - Counters: `lastAccessIndex = max + max(3, users)` (one increasing index per local user),
+     per-table icon counter `max+3`, `sync_index = max+3` (concept = -1), MyHome `idx = max+1`.
    - Commits, then `PRAGMA integrity_check` on both databases.
 
 These are the exact rows a genuine M.2 package installation has. The critical difference to a
@@ -362,8 +369,9 @@ CHANGELOG.md            release history (v0.2.0 PS4 support, v0.1.0 initial rele
 ## Building
 
 Requirements: LLVM (`clang`, `ld.lld`) and the **ps5-payload-dev** SDK (`ps5-payload-sdk`, target
-`x86_64-sie-ps5`, with `libsqlite3.a`) including a `crt1.o` for your firmware (the prebuilt ELF
-was built with a FW 14.42-compatible `crt1.o`).
+`x86_64-sie-ps5`, with `libsqlite3.a`) including a `crt1.o` for your firmware. The prebuilt ELF is
+built with the SDK `crt1.o` whose `__kernel_init` knows FW 14.00/14.10/14.20/14.22/14.23/14.40/14.42
+(the 14.42 kernel offset group is shared by all of them).
 
 ```bash
 python build.py        # env: LLVM_BIN, PS5_SDK, PS5_CRT1

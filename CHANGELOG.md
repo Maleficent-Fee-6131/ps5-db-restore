@@ -2,6 +2,25 @@
 
 All notable changes to `ps5-db-restore` are documented here.
 
+## [Unreleased]
+
+- Support 1-16 local user profiles instead of assuming exactly 3: the user ID is read from the
+  per-user `tbl_iconinfo_<uid>` / `tbl_concepticoninfo_<uid>` tables and used in the AppInfo keys
+  (fixes "expected 3 tbl_iconinfo_* tables" / "Unexpected database layout", issue #2; contributed
+  in PR #3 by gi11es, tested on FW 13.60 with 2 users).
+- Accept PS5 packages with the patch bits `0x40100000` (updated retail games whose full package
+  keeps those bits) and log the flags instead of skipping them (contributed in PR #4 by gi11es,
+  tested on FW 13.60 with 16 updated games; launch of those games is not verified).
+- Adapt database row inserts to the columns the running firmware actually has: missing optional
+  columns are skipped instead of failing the title; required columns and the `tbl_appinfo` /
+  `tbl_conceptinfo` columns are checked with clear log messages.
+- Log the running firmware version and detected user tables at startup.
+- Target FW 14.10 compatibility: the build's CRT already handles FW 14.00-14.42 (including
+  14.10); no project hardware test on 14.10 yet.
+- Project console check on FW 14.42 (3 users): 4 newly detected M.2 retail packages with the
+  update-merged flags were restored with the adapted column writer (`RESTORED (m2-pkg) db=ok/ok`,
+  `failed=0`); a repeat run restored nothing. Launch of those titles was not tested.
+
 ## [v0.4.0] - 2026-12-31
 
 PS5 DB Restore now also searches the **internal SSD** for fPKG games: it checks

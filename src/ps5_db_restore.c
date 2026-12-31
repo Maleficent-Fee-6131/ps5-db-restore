@@ -471,6 +471,10 @@ static int db_scalar(sqlite3 *db, const char *sql, long long *out) {
     return ret;
 }
 
+static int table_has_column(sqlite3 *db, const char *schema, const char *table, const char *col) {
+    return sqlite3_table_column_metadata(db, schema, table, col, NULL, NULL, NULL, NULL, NULL) == SQLITE_OK;
+}
+
 static int db_integrity(sqlite3 *db, const char *pragma, char out[64]) {
     sqlite3_stmt *st = NULL;
     snprintf(out, 64, "(no result)");
@@ -567,6 +571,20 @@ static int discover_schema(sqlite3 *db, Schema *s) {
         if (s->group_tbl[0]) break;
     }
     if (!s->group_tbl[0]) snprintf(s->group_tbl, sizeof(s->group_tbl), "%s", groups[0]);
+    static const char *const appinfo_cols[] = {"titleId", "metaDataId", "key", "val"};
+    for (unsigned i = 0; i < sizeof(appinfo_cols) / sizeof(appinfo_cols[0]); i++) {
+        if (!table_has_column(db, "info", "tbl_appinfo", appinfo_cols[i])) {
+            LOG("database layout missing info.tbl_appinfo.%s\n", appinfo_cols[i]);
+            return -1;
+        }
+    }
+    static const char *const concept_cols[] = {"local_concept_id", "metadata_id", "key", "val"};
+    for (unsigned i = 0; i < sizeof(concept_cols) / sizeof(concept_cols[0]); i++) {
+        if (!table_has_column(db, "info", "tbl_conceptinfo", concept_cols[i])) {
+            LOG("database layout missing info.tbl_conceptinfo.%s\n", concept_cols[i]);
+            return -1;
+        }
+    }
     for (int i = 0; i < s->n_users; i++) LOG("schema: user %08x icon=%s\n", s->uid[i], s->icon_tbl[i]);
     LOG("schema: users=%d group=%s\n", s->n_users, s->group_tbl);
     return 0;
@@ -1122,68 +1140,287 @@ static char *cf_to_json(const KVS *k) {
 }
 
 /* ------------------------------------------------------------------ */
-/* SQL templates (verified against genuine FW 14.42 entries)           */
+/* SQL row writer (adapts to the columns the running firmware has)     */
 /* ------------------------------------------------------------------ */
 
-static const char *SQL_CONTENTINFO =
-    "INSERT INTO tbl_contentinfo (titleId,contentId,titleName,metaDataPath,lastAccessTime,contentStatus,"
-    "contentLocation,sortPriority,pathInfo,lastAccessIndex,dispLocation,uninstallable,pathInfo2,size,"
-    "promoteTime,installTime,viewCategory,hddLocation,externalHddAppStatus,mTime,sizeOtherHdd,appFormatType,"
-    "categoryType,pprAttribute3,pprAttribute4,attributeInternal,conceptId,localConceptId,pprDeeplinkUri,"
-    "pprHubAppUri,platform,installStatus,icon0Info,pic0Info,discStatus,isTitleDiscInserted,pprAgeLevel,appType,"
-    "primaryTitleSort,appinfoContentType,contentBadgeType,is3rdPartyVideoApp,packageLocation,AppInfoJson) "
-    "VALUES (%Q,%Q,%Q,%Q,%Q,0,%d,100,0,%lld,138,1,0,%lld,%Q,%Q,'game',0,0,%Q,%lld,1,%d,%lld,%lld,0,%lld,%Q,"
-    "%Q,%Q,0,0,%Q,%Q,0,0,%Q,1,197637,1,%d,0,1,%Q)";
+typedef struct {
+    const char *col;
+    int is_str;
+    int required;
+    long long i;
+    const char *s;      /* for strings: NULL writes SQL NULL */
+} SqlField;
 
-static const char *SQL_CONCEPTMETA =
-    "INSERT INTO tbl_conceptmetadata (localConceptId,conceptId,conceptName,metaDataPath,lastAccessTime,"
-    "lastAccessIndex,sortPriority,pathInfo,pathInfo2,dispLocation,totalSize,hddLocation,externalHddAppStatus,"
-    "contentLocation,installStatus,pprDeeplinkUri,pprHubAppUri,icon0Info,pic0Info,minimumAge,spaceType,"
-    "classicGamePlatform,scpDataStored,mergedOperationCapability,mergedContentsStatus,mergedPromoteTime,"
-    "mergedInstallTime,mergedAppInfoContentType,ConceptInfoJson) "
-    "VALUES (%Q,%lld,%Q,%Q,%Q,%lld,100,0,0,138,%lld,1,1,%d,66049,%Q,%Q,%Q,%Q,0,0,0,0,2,1,%Q,%Q,2,%Q)";
+/* Insert the columns that exist on this console. Optional columns missing on another firmware
+ * (14.10, future versions) are left at SQLite's default instead of failing the whole title. */
+static int insert_row(sqlite3 *db, const char *table, const SqlField *f, int n) {
+    if (n <= 0 || n > 64) return -1;
+    unsigned char present[64];
+    int cols = 0;
+    for (int i = 0; i < n; i++) {
+        present[i] = (unsigned char)table_has_column(db, NULL, table, f[i].col);
+        if (!present[i]) {
+            if (f[i].required) {
+                LOG("database layout missing required column %s.%s\n", table, f[i].col);
+                return -1;
+            }
+            continue;
+        }
+        cols++;
+    }
+    if (!cols) return -1;
+    sbuf b;
+    sb_init(&b);
+    sb_puts(&b, "INSERT INTO ");
+    sb_puts(&b, table);
+    sb_puts(&b, " (");
+    int first = 1;
+    for (int i = 0; i < n; i++) {
+        if (!present[i]) continue;
+        if (!first) sb_putc(&b, ',');
+        first = 0;
+        sb_puts(&b, f[i].col);
+    }
+    sb_puts(&b, ") VALUES (");
+    first = 1;
+    for (int i = 0; i < n; i++) {
+        if (!present[i]) continue;
+        if (!first) sb_putc(&b, ',');
+        first = 0;
+        if (f[i].is_str) {
+            if (!f[i].s) { sb_puts(&b, "NULL"); continue; }
+            char *q = sqlite3_mprintf("%Q", f[i].s);
+            if (!q) { free(sb_take(&b)); return -1; }
+            sb_puts(&b, q);
+            sqlite3_free(q);
+        } else {
+            sb_printf(&b, "%lld", f[i].i);
+        }
+    }
+    sb_putc(&b, ')');
+    char *sql = sb_take(&b);
+    if (!sql) return -1;
+    int rc = db_exec(db, sql);
+    free(sql);
+    return rc;
+}
 
-static const char *SQL_ICONINFO =
-    "INSERT INTO %s (titleId,titleName,localConceptId,conceptId,lastAccessTime,lastAccessIndex,"
-    "recentActivityDatePlayedOrInstalled,installedDate,installStatus,dispLocation,visible,externalLaunchFlag,"
-    "psNowFlag,deeplinkUri,hubAppUri,platform,appDrmType,betaFlag,contentBadgeType,isVr,primaryTitleSort,"
-    "discStatus,lastLaunchMethod,contentId,entEntitlement,entFreePsPlusContent,entActiveFlag,entHidden) "
-    "VALUES (%Q,%Q,%Q,%lld,%Q,%lld,%Q,%Q,2,138,1,%d,0,%Q,%Q,0,5,0,%d,0,4295164933,0,0,%Q,0,0,0,0)";
+static int insert_contentinfo(sqlite3 *db, const TitleCtx *t, const char *ai_json) {
+    if (t->ps4) {
+        SqlField f[] = {
+            {"titleId", 1, 1, 0, t->tid},
+            {"contentId", 1, 1, 0, t->content_id},
+            {"titleName", 1, 1, 0, t->title},
+            {"metaDataPath", 1, 1, 0, t->metadata_path},
+            {"lastAccessTime", 1, 1, 0, t->nows},
+            {"contentStatus", 0, 0, 0, NULL},
+            {"contentLocation", 0, 0, 0, NULL},
+            {"ps4parentalLevel", 0, 0, t->parental, NULL},
+            {"sortPriority", 0, 0, 100, NULL},
+            {"pathInfo", 0, 0, 0, NULL},
+            {"lastAccessIndex", 0, 1, t->new_access, NULL},
+            {"dispLocation", 0, 1, 138, NULL},
+            {"uninstallable", 0, 0, 1, NULL},
+            {"ps4contentType", 0, 0, 0, NULL},
+            {"pathInfo2", 0, 0, 0, NULL},
+            {"size", 0, 0, (long long)t->size, NULL},
+            {"promoteTime", 1, 0, 0, t->nows},
+            {"installTime", 1, 0, 0, t->nows},
+            {"viewCategory", 1, 1, 0, "game"},
+            {"ps4disableLiveDetail", 0, 0, 0, NULL},
+            {"ps4serviceIdAddCont1", 1, 0, 0, t->svc[0][0] ? t->svc[0] : NULL},
+            {"ps4serviceIdAddCont2", 1, 0, 0, t->svc[1][0] ? t->svc[1] : NULL},
+            {"ps4serviceIdAddCont3", 1, 0, 0, t->svc[2][0] ? t->svc[2] : NULL},
+            {"ps4serviceIdAddCont4", 1, 0, 0, t->svc[3][0] ? t->svc[3] : NULL},
+            {"ps4serviceIdAddCont5", 1, 0, 0, t->svc[4][0] ? t->svc[4] : NULL},
+            {"ps4serviceIdAddCont6", 1, 0, 0, t->svc[5][0] ? t->svc[5] : NULL},
+            {"ps4serviceIdAddCont7", 1, 0, 0, t->svc[6][0] ? t->svc[6] : NULL},
+            {"hddLocation", 0, 0, 0, NULL},
+            {"externalHddAppStatus", 0, 0, 0, NULL},
+            {"mTime", 1, 0, 0, t->mtime_s},
+            {"sizeOtherHdd", 0, 0, t->internal ? 0 : t->size_other, NULL},
+            {"appFormatType", 0, 0, 0, NULL},
+            {"categoryType", 0, 0, 61440, NULL},
+            {"ps4Attribute", 0, 0, t->attr, NULL},
+            {"attributeInternal", 0, 0, 0, NULL},
+            {"conceptId", 0, 1, t->concept_id, NULL},
+            {"localConceptId", 1, 1, 0, t->local_concept_id},
+            {"pprDeeplinkUri", 1, 0, 0, t->dl},
+            {"pprHubAppUri", 1, 0, 0, t->hub},
+            {"platform", 0, 1, 1, NULL},
+            {"installStatus", 0, 0, 0, NULL},
+            {"icon0Info", 1, 1, 0, t->icon0},
+            {"pic0Info", 1, 0, 0, t->pic0},
+            {"discStatus", 0, 0, 0, NULL},
+            {"isTitleDiscInserted", 0, 0, 0, NULL},
+            {"appType", 0, 0, 1, NULL},
+            {"primaryTitleSort", 0, 0, 132101, NULL},
+            {"appinfoContentType", 0, 0, 1, NULL},
+            {"contentBadgeType", 0, 0, 0, NULL},
+            {"is3rdPartyVideoApp", 0, 0, 0, NULL},
+            {"packageLocation", 0, 0, 1, NULL},
+            {"AppInfoJson", 1, 1, 0, ai_json},
+        };
+        return insert_row(db, "tbl_contentinfo", f, (int)(sizeof(f) / sizeof(f[0])));
+    }
+    SqlField f[] = {
+        {"titleId", 1, 1, 0, t->tid},
+        {"contentId", 1, 1, 0, t->content_id},
+        {"titleName", 1, 1, 0, t->title},
+        {"metaDataPath", 1, 1, 0, t->metadata_path},
+        {"lastAccessTime", 1, 1, 0, t->nows},
+        {"contentStatus", 0, 0, 0, NULL},
+        {"contentLocation", 0, 1, t->folder ? 2 : 0, NULL},
+        {"sortPriority", 0, 0, 100, NULL},
+        {"pathInfo", 0, 0, 0, NULL},
+        {"lastAccessIndex", 0, 1, t->new_access, NULL},
+        {"dispLocation", 0, 1, 138, NULL},
+        {"uninstallable", 0, 0, 1, NULL},
+        {"pathInfo2", 0, 0, 0, NULL},
+        {"size", 0, 0, (long long)t->size, NULL},
+        {"promoteTime", 1, 0, 0, t->nows},
+        {"installTime", 1, 0, 0, t->nows},
+        {"viewCategory", 1, 1, 0, "game"},
+        {"hddLocation", 0, 0, 0, NULL},
+        {"externalHddAppStatus", 0, 0, 0, NULL},
+        {"mTime", 1, 0, 0, t->mtime_s},
+        {"sizeOtherHdd", 0, 0, (t->folder || t->internal) ? 0 : t->size_other, NULL},
+        {"appFormatType", 0, 0, 1, NULL},
+        {"categoryType", 0, 0, t->cat_type, NULL},
+        {"pprAttribute3", 0, 0, t->attr3, NULL},
+        {"pprAttribute4", 0, 0, t->attr4, NULL},
+        {"attributeInternal", 0, 0, 0, NULL},
+        {"conceptId", 0, 1, t->concept_id, NULL},
+        {"localConceptId", 1, 1, 0, t->local_concept_id},
+        {"pprDeeplinkUri", 1, 0, 0, t->dl},
+        {"pprHubAppUri", 1, 0, 0, t->hub},
+        {"platform", 0, 1, 0, NULL},
+        {"installStatus", 0, 0, 0, NULL},
+        {"icon0Info", 1, 1, 0, t->icon0},
+        {"pic0Info", 1, 0, 0, t->pic0},
+        {"discStatus", 0, 0, 0, NULL},
+        {"isTitleDiscInserted", 0, 0, 0, NULL},
+        {"pprAgeLevel", 1, 0, 0, t->age_json},
+        {"appType", 0, 0, 1, NULL},
+        {"primaryTitleSort", 0, 0, 197637, NULL},
+        {"appinfoContentType", 0, 0, 1, NULL},
+        {"contentBadgeType", 0, 0, t->badge, NULL},
+        {"is3rdPartyVideoApp", 0, 0, 0, NULL},
+        {"packageLocation", 0, 0, 1, NULL},
+        {"AppInfoJson", 1, 1, 0, ai_json},
+    };
+    return insert_row(db, "tbl_contentinfo", f, (int)(sizeof(f) / sizeof(f[0])));
+}
 
-static const char *SQL_CONCEPTICONINFO =
-    "INSERT INTO %s (localConceptId,validFlag,conceptId,conceptName,lastAccessIndex,totalPlayedTime,"
-    "primaryTitleId,primaryTitleName,primaryTitlePlatform,lastInteractedTime,dispLocation,filterTypeEntitlement,"
-    "totalEstimatedSize,promoteTime,psNowFlag,deeplinkUri,hubAppUri,metaDataPath,icon0Info,pic0Info,"
-    "classicGamePlatform,minimumAge,genreFlags,spaceType) "
-    "VALUES (%Q,1,%lld,%Q,%lld,0,%Q,%Q,0,%Q,1162,0,0,%Q,0,%Q,%Q,%Q,%Q,%Q,0,0,0,0)";
+static int insert_conceptmeta(sqlite3 *db, const TitleCtx *t, const char *cf_json) {
+    SqlField f[] = {
+        {"localConceptId", 1, 1, 0, t->local_concept_id},
+        {"conceptId", 0, 1, t->concept_id, NULL},
+        {"conceptName", 1, 1, 0, t->title},
+        {"metaDataPath", 1, 1, 0, t->metadata_path},
+        {"lastAccessTime", 1, 0, 0, t->nows},
+        {"lastAccessIndex", 0, 1, t->new_access, NULL},
+        {"sortPriority", 0, 0, 100, NULL},
+        {"pathInfo", 0, 0, 0, NULL},
+        {"pathInfo2", 0, 0, 0, NULL},
+        {"dispLocation", 0, 0, 138, NULL},
+        {"totalSize", 0, 0, (long long)t->size, NULL},
+        {"hddLocation", 0, 0, 1, NULL},
+        {"externalHddAppStatus", 0, 0, 1, NULL},
+        {"contentLocation", 0, 0, t->folder ? 4 : 1, NULL},
+        {"installStatus", 0, 0, 66049, NULL},
+        {"pprDeeplinkUri", 1, 0, 0, t->dl},
+        {"pprHubAppUri", 1, 0, 0, t->hub},
+        {"icon0Info", 1, 0, 0, t->icon0},
+        {"pic0Info", 1, 0, 0, t->pic0},
+        {"minimumAge", 0, 0, 0, NULL},
+        {"spaceType", 0, 0, 0, NULL},
+        {"classicGamePlatform", 0, 0, 0, NULL},
+        {"scpDataStored", 0, 0, 0, NULL},
+        {"mergedOperationCapability", 0, 0, 2, NULL},
+        {"mergedContentsStatus", 0, 0, 1, NULL},
+        {"mergedPromoteTime", 1, 0, 0, t->nows},
+        {"mergedInstallTime", 1, 0, 0, t->nows},
+        {"mergedAppInfoContentType", 0, 0, 2, NULL},
+        {"ConceptInfoJson", 1, 1, 0, cf_json},
+    };
+    return insert_row(db, "tbl_conceptmetadata", f, (int)(sizeof(f) / sizeof(f[0])));
+}
 
-/* ---- PS4 variants (fields taken from genuine PS4 rows written by the PS5 installer) ---- */
+static int insert_iconinfo(sqlite3 *db, const char *table, const TitleCtx *t, long long idx, int extflag) {
+    SqlField f[] = {
+        {"titleId", 1, 1, 0, t->tid},
+        {"titleName", 1, 1, 0, t->title},
+        {"localConceptId", 1, 1, 0, t->local_concept_id},
+        {"conceptId", 0, 1, t->concept_id, NULL},
+        {"lastAccessTime", 1, 0, 0, t->nows},
+        {"lastAccessIndex", 0, 1, idx, NULL},
+        {"recentActivityDatePlayedOrInstalled", 1, 0, 0, t->nows},
+        {"installedDate", 1, 0, 0, t->nows},
+        {"installStatus", 0, 0, 2, NULL},
+        {"dispLocation", 0, 1, 138, NULL},
+        {"visible", 0, 1, 1, NULL},
+        {"externalLaunchFlag", 0, 0, extflag, NULL},
+        {"psNowFlag", 0, 0, 0, NULL},
+        {"deeplinkUri", 1, 0, 0, t->dl},
+        {"hubAppUri", 1, 0, 0, t->hub},
+        {"platform", 0, 0, t->ps4 ? 1 : 0, NULL},
+        {"appDrmType", 0, 0, 5, NULL},
+        {"betaFlag", 0, 0, 0, NULL},
+        {"contentBadgeType", 0, 0, t->ps4 ? 0 : t->badge, NULL},
+        {"isVr", 0, 0, 0, NULL},
+        {"primaryTitleSort", 0, 0, t->ps4 ? 4295099397LL : 4295164933LL, NULL},
+        {"discStatus", 0, 0, 0, NULL},
+        {"lastLaunchMethod", 0, 0, 0, NULL},
+        {"contentId", 1, 0, 0, t->content_id},
+        {"entEntitlement", 0, 0, 0, NULL},
+        {"entFreePsPlusContent", 0, 0, 0, NULL},
+        {"entActiveFlag", 0, 0, 0, NULL},
+        {"entHidden", 0, 0, 0, NULL},
+    };
+    return insert_row(db, table, f, (int)(sizeof(f) / sizeof(f[0])));
+}
 
-static const char *SQL_CONTENTINFO_PS4 =
-    "INSERT INTO tbl_contentinfo (titleId,contentId,titleName,metaDataPath,lastAccessTime,contentStatus,"
-    "contentLocation,ps4parentalLevel,sortPriority,pathInfo,lastAccessIndex,dispLocation,uninstallable,"
-    "ps4contentType,pathInfo2,size,promoteTime,installTime,viewCategory,ps4disableLiveDetail,"
-    "ps4serviceIdAddCont1,ps4serviceIdAddCont2,ps4serviceIdAddCont3,ps4serviceIdAddCont4,ps4serviceIdAddCont5,"
-    "ps4serviceIdAddCont6,ps4serviceIdAddCont7,hddLocation,externalHddAppStatus,mTime,sizeOtherHdd,appFormatType,"
-    "categoryType,ps4Attribute,attributeInternal,conceptId,localConceptId,pprDeeplinkUri,pprHubAppUri,platform,"
-    "installStatus,icon0Info,pic0Info,discStatus,isTitleDiscInserted,appType,primaryTitleSort,appinfoContentType,"
-    "contentBadgeType,is3rdPartyVideoApp,packageLocation,AppInfoJson) "
-    "VALUES (%Q,%Q,%Q,%Q,%Q,0,0,%lld,100,0,%lld,138,1,0,0,%lld,%Q,%Q,'game',0,%s,%s,%s,%s,%s,%s,%s,0,0,%Q,%lld,0,"
-    "61440,%lld,0,%lld,%Q,%Q,%Q,1,0,%Q,%Q,0,0,1,132101,1,0,0,1,%Q)";
+static int insert_concepticoninfo(sqlite3 *db, const char *table, const TitleCtx *t, long long idx) {
+    SqlField f[] = {
+        {"localConceptId", 1, 1, 0, t->local_concept_id},
+        {"validFlag", 0, 0, 1, NULL},
+        {"conceptId", 0, 1, t->concept_id, NULL},
+        {"conceptName", 1, 0, 0, t->title},
+        {"lastAccessIndex", 0, 1, idx, NULL},
+        {"totalPlayedTime", 0, 0, 0, NULL},
+        {"primaryTitleId", 1, 1, 0, t->tid},
+        {"primaryTitleName", 1, 0, 0, t->title},
+        {"primaryTitlePlatform", 0, 0, t->ps4 ? 1 : 0, NULL},
+        {"lastInteractedTime", 1, 0, 0, t->nows},
+        {"dispLocation", 0, 0, 1162, NULL},
+        {"filterTypeEntitlement", 0, 0, 0, NULL},
+        {"totalEstimatedSize", 0, 0, 0, NULL},
+        {"promoteTime", 1, 0, 0, t->nows},
+        {"psNowFlag", 0, 0, 0, NULL},
+        {"deeplinkUri", 1, 0, 0, t->dl},
+        {"hubAppUri", 1, 0, 0, t->hub},
+        {"metaDataPath", 1, 0, 0, t->metadata_path},
+        {"icon0Info", 1, 0, 0, t->icon0},
+        {"pic0Info", 1, 0, 0, t->pic0},
+        {"classicGamePlatform", 0, 0, 0, NULL},
+        {"minimumAge", 0, 0, 0, NULL},
+        {"genreFlags", 0, 0, 0, NULL},
+        {"spaceType", 0, 0, 0, NULL},
+    };
+    return insert_row(db, table, f, (int)(sizeof(f) / sizeof(f[0])));
+}
 
-static const char *SQL_ICONINFO_PS4 =
-    "INSERT INTO %s (titleId,titleName,localConceptId,conceptId,lastAccessTime,lastAccessIndex,"
-    "recentActivityDatePlayedOrInstalled,installedDate,installStatus,dispLocation,visible,externalLaunchFlag,"
-    "psNowFlag,deeplinkUri,hubAppUri,platform,appDrmType,betaFlag,contentBadgeType,isVr,primaryTitleSort,"
-    "discStatus,lastLaunchMethod,contentId,entEntitlement,entFreePsPlusContent,entActiveFlag,entHidden) "
-    "VALUES (%Q,%Q,%Q,%lld,%Q,%lld,%Q,%Q,2,138,1,0,0,%Q,%Q,1,5,0,0,0,4295099397,0,0,%Q,0,0,0,0)";
-
-static const char *SQL_CONCEPTICONINFO_PS4 =
-    "INSERT INTO %s (localConceptId,validFlag,conceptId,conceptName,lastAccessIndex,totalPlayedTime,"
-    "primaryTitleId,primaryTitleName,primaryTitlePlatform,lastInteractedTime,dispLocation,filterTypeEntitlement,"
-    "totalEstimatedSize,promoteTime,psNowFlag,deeplinkUri,hubAppUri,metaDataPath,icon0Info,pic0Info,"
-    "classicGamePlatform,minimumAge,genreFlags,spaceType) "
-    "VALUES (%Q,1,%lld,%Q,%lld,0,%Q,%Q,1,%Q,1162,0,0,%Q,0,%Q,%Q,%Q,%Q,%Q,0,0,0,0)";
+static int insert_group_row(sqlite3 *db, const char *table, const TitleCtx *t) {
+    SqlField f[] = {
+        {"itemId", 1, 1, 0, t->tid},
+        {"groupName", 1, 1, 0, "MyHome"},
+        {"type", 1, 1, 0, "title"},
+        {"idx", 0, 1, t->group_idx, NULL},
+        {"lastModifiedDate", 1, 0, 0, NULL},
+    };
+    return insert_row(db, table, f, (int)(sizeof(f) / sizeof(f[0])));
+}
 
 /* ------------------------------------------------------------------ */
 /* staging metadata files                                              */
@@ -1416,44 +1653,6 @@ static void write_mount_links(TitleCtx *t) {
     else LOG("%s: warning: cannot write mount_img.lnk\n", t->tid);
 }
 
-/* ------------------------------------------------------------------ */
-/* SQL builders for the PS4 rows (sbuf based, no long variadic calls)  */
-/* ------------------------------------------------------------------ */
-
-static void sqlq(sbuf *b, const char *s) {
-    sb_putc(b, '\'');
-    if (s) for (const char *p = s; *p; p++) { if (*p == '\'') sb_putc(b, '\''); sb_putc(b, *p); }
-    sb_putc(b, '\'');
-}
-
-/* tbl_conceptmetadata row (PS4: field set matches genuine PS4 installs) */
-static char *build_conceptmeta_sql_ps4(const TitleCtx *t, const char *cf_json) {
-    sbuf b;
-    sb_init(&b);
-    sb_puts(&b, "INSERT INTO tbl_conceptmetadata (localConceptId,conceptId,conceptName,metaDataPath,lastAccessTime,"
-                "lastAccessIndex,sortPriority,pathInfo,pathInfo2,dispLocation,totalSize,hddLocation,externalHddAppStatus,"
-                "contentLocation,installStatus,pprDeeplinkUri,pprHubAppUri,icon0Info,pic0Info,minimumAge,spaceType,"
-                "classicGamePlatform,scpDataStored,mergedOperationCapability,mergedContentsStatus,mergedPromoteTime,"
-                "mergedInstallTime,mergedAppInfoContentType,ConceptInfoJson) VALUES (");
-    sqlq(&b, t->local_concept_id); sb_putc(&b, ',');
-    sb_printf(&b, "%lld,", t->concept_id);
-    sqlq(&b, t->title); sb_putc(&b, ',');
-    sqlq(&b, t->metadata_path); sb_putc(&b, ',');
-    sqlq(&b, t->nows); sb_putc(&b, ',');
-    sb_printf(&b, "%lld,100,0,0,138,%lld,1,1,%d,66049,", t->new_access, (long long)t->size, t->folder ? 4 : 1);
-    sqlq(&b, t->dl); sb_putc(&b, ',');
-    sqlq(&b, t->hub); sb_putc(&b, ',');
-    sqlq(&b, t->icon0); sb_putc(&b, ',');
-    sqlq(&b, t->pic0); sb_putc(&b, ',');
-    sb_puts(&b, "0,0,0,0,2,1,");
-    sqlq(&b, t->nows); sb_putc(&b, ',');
-    sqlq(&b, t->nows); sb_putc(&b, ',');
-    sb_puts(&b, "2,");
-    sqlq(&b, cf_json);
-    sb_putc(&b, ')');
-    return sb_take(&b);
-}
-
 static int commit_title(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, TitleCtx *t) {
     /* KVS is ~8 KiB each: keep it off the payload's (small) stack */
     KVS *ai = calloc(1, sizeof(KVS));
@@ -1524,63 +1723,17 @@ static int commit_title(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, T
             if (db_exec_owned(appdb, sqlite3_mprintf("DELETE FROM %s WHERE itemId=%Q", schema->group_tbl, t->tid)) != 0) goto rollback_app;
         }
 
-        if (t->ps4) {
-            char *svc_lit[7];
-            for (int i = 0; i < 7; i++) svc_lit[i] = t->svc[i][0] ? sqlite3_mprintf("%Q", t->svc[i]) : sqlite3_mprintf("NULL");
-            int ok = svc_lit[0] && svc_lit[1] && svc_lit[2] && svc_lit[3] && svc_lit[4] && svc_lit[5] && svc_lit[6];
-            int r = ok ? db_exec_owned(appdb, sqlite3_mprintf(SQL_CONTENTINFO_PS4,
-                    t->tid, t->content_id, t->title, t->metadata_path, t->nows,
-                    t->parental, t->new_access, (long long)t->size, t->nows, t->nows,
-                    svc_lit[0], svc_lit[1], svc_lit[2], svc_lit[3], svc_lit[4], svc_lit[5], svc_lit[6],
-                    t->mtime_s, t->internal ? 0 : t->size_other, t->attr, t->concept_id, t->local_concept_id, t->dl, t->hub,
-                    t->icon0, t->pic0, ai_json)) : -1;
-            for (int i = 0; i < 7; i++) sqlite3_free(svc_lit[i]);
-            if (r != 0) goto rollback_app;
-        } else {
-            if (db_exec_owned(appdb, sqlite3_mprintf(SQL_CONTENTINFO,
-                    t->tid, t->content_id, t->title, t->metadata_path, t->nows,
-                    t->folder ? 2 : 0, t->new_access, (long long)t->size, t->nows, t->nows, t->mtime_s,
-                    (t->folder || t->internal) ? 0 : t->size_other, (int)t->cat_type, t->attr3, t->attr4, t->concept_id,
-                    t->local_concept_id, t->dl, t->hub, t->icon0, t->pic0,
-                    t->age_json, (int)t->badge, ai_json)) != 0) goto rollback_app;
-        }
-
-        if (t->ps4) {
-            /* sbuf data comes from libc malloc: run it with db_exec and free() it here */
-            char *csql = build_conceptmeta_sql_ps4(t, cf_json);
-            int rc_meta = csql ? db_exec(appdb, csql) : -1;
-            free(csql);
-            if (rc_meta != 0) goto rollback_app;
-        } else {
-            if (db_exec_owned(appdb, sqlite3_mprintf(SQL_CONCEPTMETA,
-                    t->local_concept_id, t->concept_id, t->title, t->metadata_path, t->nows,
-                    t->new_access, (long long)t->size, t->folder ? 4 : 1, t->dl, t->hub, t->icon0, t->pic0,
-                    t->nows, t->nows, cf_json)) != 0) goto rollback_app;
-        }
+        if (insert_contentinfo(appdb, t, ai_json) != 0) goto rollback_app;
+        if (insert_conceptmeta(appdb, t, cf_json) != 0) goto rollback_app;
 
         for (int i = 0; i < schema->n_users; i++) {
-            if (t->ps4) {
-                if (db_exec_owned(appdb, sqlite3_mprintf(SQL_ICONINFO_PS4,
-                        schema->icon_tbl[i], t->tid, t->title, t->local_concept_id, t->concept_id, t->nows, t->icon_idx[i],
-                        t->nows, t->nows, t->dl, t->hub, t->content_id)) != 0) goto rollback_app;
-                if (db_exec_owned(appdb, sqlite3_mprintf(SQL_CONCEPTICONINFO_PS4,
-                        schema->cicon_tbl[i], t->local_concept_id, t->concept_id, t->title, t->icon_idx[i],
-                        t->tid, t->title, t->nows, t->nows, t->dl, t->hub, t->metadata_path, t->icon0, t->pic0)) != 0) goto rollback_app;
-            } else {
-                int extflag = (!t->folder && !t->internal && i == 0) ? 1 : 0;
-                if (db_exec_owned(appdb, sqlite3_mprintf(SQL_ICONINFO,
-                        schema->icon_tbl[i], t->tid, t->title, t->local_concept_id, t->concept_id, t->nows, t->icon_idx[i],
-                        t->nows, t->nows, extflag, t->dl, t->hub, (int)t->badge, t->content_id)) != 0) goto rollback_app;
-                if (db_exec_owned(appdb, sqlite3_mprintf(SQL_CONCEPTICONINFO,
-                        schema->cicon_tbl[i], t->local_concept_id, t->concept_id, t->title, t->icon_idx[i],
-                        t->tid, t->title, t->nows, t->nows, t->dl, t->hub, t->metadata_path, t->icon0, t->pic0)) != 0) goto rollback_app;
-            }
+            int extflag = (!t->ps4 && !t->folder && !t->internal && i == 0) ? 1 : 0;
+            if (insert_iconinfo(appdb, schema->icon_tbl[i], t, t->icon_idx[i], extflag) != 0) goto rollback_app;
+            if (insert_concepticoninfo(appdb, schema->cicon_tbl[i], t, t->icon_idx[i]) != 0) goto rollback_app;
         }
         if (!t->ps4) {
             /* PS4 titles live in the library only: the genuine installer writes no MyHome group row */
-            if (db_exec_owned(appdb, sqlite3_mprintf(
-                    "INSERT INTO %s (itemId,groupName,type,idx,lastModifiedDate) VALUES (%Q,'MyHome','title',%lld,NULL)",
-                    schema->group_tbl, t->tid, t->group_idx)) != 0) goto rollback_app;
+            if (insert_group_row(appdb, schema->group_tbl, t) != 0) goto rollback_app;
         }
     }
     /* Both schemas share one transaction. */
@@ -2226,6 +2379,12 @@ int main(void) {
     if (mkpath(bdir) != 0) { LOG("cannot create backup dir %s\n", bdir); return 1; }
     g_logf = fopen(BACKUP_BASE "/dbr_last_run.log", "w");
     LOG("ps5-db-restore: run log -> %s/dbr_last_run.log\n", BACKUP_BASE);
+    {
+        uint32_t fw = kernel_get_fw_version();
+        unsigned major = (((fw >> 28) & 0xf) * 10) + ((fw >> 24) & 0xf);
+        unsigned minor = (((fw >> 20) & 0xf) * 10) + ((fw >> 16) & 0xf);
+        LOG("ps5-db-restore: firmware %u.%02u (0x%08x)\n", major, minor, (unsigned)fw);
+    }
     if (load_allowlist() != 0) {
         LOG("Cannot use title list (empty, malformed, too long or unreadable); aborting before changes\n");
         if (g_logf) fclose(g_logf);
