@@ -97,7 +97,8 @@ kernel log ring buffer drops lines quickly).
   launcher expects the title mounted at `/system_ex/app/<TITLE>`. This payload prepares the
   database, staging folders and link files that ShadowMount+ uses.
 - **No DLC, add-ons, or standalone patch packages.** For PS5 fPKGs the CNT content type must be
-  `0x20`/`0x26` (PS5 application) and the patch bit `0x40100000` must not be set. For PS4
+  `0x20`/`0x26` (PS5 application). The patch bits `0x40100000` are allowed, because an updated retail
+  game in `/user/app` is one full package that keeps these bits. For PS4
   packages the CNT content type must be `0x1A` and `param.sfo` `CATEGORY` must be `gd`; PS4
   updates (`gp`), add-ons (`ac`) and licence-only packages are logged and skipped.
 - **PS4 games only as fPKG packages** (internal `/user/app` or M.2 `/mnt/ext1/user/app`). PS4
@@ -175,8 +176,9 @@ For each `/mnt/ext1/user/app/PPSA#####` with `app.pkg`:
    (`src/pkg_reader.h`, from PS5-Storage-Restore; zero-size entries skipped). Only plaintext
    metadata entries are collected (`param.json`, `playgo-scenario.json`, `*.png/dds/at9`,
    `trophy2/*.ucp`, `uds/*.ucp`).
-2. CNT header `content_type` at `0x74` (BE) must be `0x20`/`0x26`; flags at `0x78` must not
-   contain `0x40100000` (patch) → otherwise skipped. This filters PS4 packages, DLC and gp patches.
+2. CNT header `content_type` at `0x74` (BE) must be `0x20`/`0x26` → otherwise skipped. This
+   filters PS4 packages and DLC. Flags at `0x78` with `0x40100000` show a game with an update merged in.
+   The tool logs these flags and continues.
 3. Read `param.json` (≤ 2 MB) from the package with the tiny JSON parser in `src/mini_json.h`.
 4. Skip if `titleId` already in `tbl_contentinfo`.
 5. Write metadata files to `/user/appmeta/<T>/` (top-level appmeta items) and
