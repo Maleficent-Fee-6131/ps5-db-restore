@@ -61,9 +61,10 @@ All other columns (`ps4*`, `snd0Info`, `pic1Info`, `bg*`, `upgradePs5TitleIdList
 `mergedOperationCapability=2`, `mergedContentsStatus=1`, `mergedPromoteTime=mergedInstallTime=now`,
 `mergedAppInfoContentType=2`, `ConceptInfoJson` (56-field JSON blob).
 
-### `tbl_iconinfo_<suffix>` (3 tables)
+### `tbl_iconinfo_<user id>` (one table per local user)
 
-One row per title in each of the 3 profile tables:
+The suffix is the local user ID as a 10-digit decimal number. The AppInfo keys use the same ID as 8 hex digits.
+One row per title in each user table:
 titleId, titleName, localConceptId, conceptId, lastAccessTime=now,
 lastAccessIndex = max(table)+3, recentActivityDatePlayedOrInstalled=now, installedDate=now,
 installStatus=2, dispLocation=138, visible=1, externalLaunchFlag = 1 for the first (lowest) table, else 0,
@@ -72,7 +73,7 @@ contentBadgeType=param (default 1), isVr=0, primaryTitleSort=4295164933, discSta
 lastLaunchMethod=0, contentId, entEntitlement=0, entFreePsPlusContent=0, entActiveFlag=0, entHidden=0.
 All `lastPlayed*`, `playedTime*`, `utm*`, `glt*`, `ems*` columns are NULL (fresh install).
 
-### `tbl_concepticoninfo_<suffix>` (3 tables)
+### `tbl_concepticoninfo_<user id>` (one table per local user)
 
 localConceptId=cid, validFlag=1, conceptId, conceptName, lastAccessIndex (same counters as iconinfo),
 totalPlayedTime=0, primaryTitleId, primaryTitleName, primaryTitlePlatform=0,
@@ -119,9 +120,9 @@ Key AppInfo values: `APP_TYPE=1`, `_app_format_type=1`, `_contents_location=0`,
 
 ### `AppInfoJson` (113 keys)
 
-`#_access_index`, `#_access_index_1b651ec6/47/48` (new index, index-2, index-1, index),
+`#_access_index`, `#_access_index_<user id hex>` (one per local user; the last user gets the new index, each user before it gets 1 less),
 `#_contents_status=0`, `#_ctime`, `#_install_time`, `#_last_access_time`,
-`#_last_access_time_1b651ec6/47/48`, `#_mtime`, `#_promote_time`, `#_size`, `#_size_app_only`,
+`#_last_access_time_<user id hex>`, `#_mtime`, `#_promote_time`, `#_size`, `#_size_app_only`,
 `#exit_type=0`, `AGE_LEVEL`, `APP_TYPE`, `ATTRIBUTE`, `ATTRIBUTE2`, `ATTRIBUTE3`, `ATTRIBUTE4`,
 `ATTRIBUTE_EXE=0`, `ATTRIBUTE_INTERNAL=0`, `CATEGORY_TYPE`, `CONCEPT_ID`, `CONTENT_BADGE_TYPE`,
 `CONTENT_ID`, `CONTENT_VERSION`, `DEEPLINK_URI`, `DISPLAYLOCATION=138`, `DISP_LOCATION_1=0`,
@@ -272,16 +273,16 @@ Reference rows: genuine PS4 installs written by the PS5 package installer on FW 
   `metadata_path`, `operation_capability=2`, `path_icon0_info`, `path_icon0_info_time_stamp`,
   `path_info=0`, `path_info_2=0`, `path_pic0_info`, `path_pic0_info_time_stamp`,
   `primary_title_id`, `promote_time`, `sort_priority=100`, `sync_index`, `total_size`).
-- `tbl_iconinfo_*` (3 tables): like PS5, but `platform=1`, `primaryTitleSort=4295099397`
+- `tbl_iconinfo_*` (one table per local user): like PS5, but `platform=1`, `primaryTitleSort=4295099397`
   (0x100020405), `contentBadgeType=0`, `externalLaunchFlag=0` in all three tables.
-- `tbl_concepticoninfo_*` (3 tables): like PS5, but `primaryTitlePlatform=1`.
+- `tbl_concepticoninfo_*` (one table per local user): like PS5, but `primaryTitlePlatform=1`.
 - **No MyHome row** in `tbl_group_*` (genuine PS4 installs have none).
 
 ### appinfo.db
 
 - `tbl_appinfo`: 3 `prior` rows (`#_access_index`, `#_last_access_time`, `_sort_priority`) +
   82–84 `prior:internal:1` rows. Key set (PS4): `#_promote_time`,
-  `#_access_index_1b651ec6/47/48`, `#_last_access_time_1b651ec6/47/48`, `#_contents_status`,
+  `#_access_index_<user id hex>`, `#_last_access_time_<user id hex>`, `#_contents_status`,
   `#_ctime`, `#_install_time`, `#_mtime`, `#_size`, `#_size_app_only`, `#exit_type`, `APP_TYPE`,
   `APP_VER` (SFO), `ATTRIBUTE`, `ATTRIBUTE2`, `ATTRIBUTE_INTERNAL=0`, `CATEGORY='gd'`,
   `CATEGORY_TYPE=61440`, `CONCEPT_ID`, `CONTENT_ID`, `DEEPLINK_URI`, `DISPLAYLOCATION=138`,

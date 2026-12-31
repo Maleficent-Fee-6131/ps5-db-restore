@@ -185,7 +185,7 @@ For each `/mnt/ext1/user/app/PPSA#####` with `app.pkg`:
 6. Compute values (see `docs/db-layout.md`) and insert inside transactions:
    - **app.db**: `tbl_contentinfo` (`contentLocation=0`, `metaDataPath=/user/appmeta/<T>`,
      `packageLocation=1`, `AppInfoJson`), `tbl_conceptmetadata` (`contentLocation=1`,
-     `ConceptInfoJson`), 3× `tbl_iconinfo_*` (`externalLaunchFlag` 1/0/0), 3× `tbl_concepticoninfo_*`,
+     `ConceptInfoJson`), one row in each `tbl_iconinfo_*` (`externalLaunchFlag` 1/0/0), one row in each `tbl_concepticoninfo_*`,
      MyHome row in `tbl_group_*`.
    - **appinfo.db**: `tbl_appinfo` 3 `prior` rows + 110 `prior:internal:1` rows =
      113-key AppInfo set minus the 3 prior keys; `tbl_conceptinfo` 56 rows.
@@ -279,7 +279,7 @@ Database rows (folder pattern):
   `size = summed file size of the folder (image: of all files in the image)`, `AppInfoJson`
 - `tbl_conceptmetadata`: `contentLocation=4`, same metadata path, `ConceptInfoJson` with
   `contents_location=4`
-- 3× `tbl_iconinfo_*` (`externalLaunchFlag=0`), 3× `tbl_concepticoninfo_*`, MyHome row
+- one row in each `tbl_iconinfo_*` (`externalLaunchFlag=0`), one row in each `tbl_concepticoninfo_*`, MyHome row
 - `tbl_appinfo`: 3 `prior` rows + 110 `prior:internal:0` rows with `_org_path=/user/app/<T>`,
   `_m2_device_id=0`, `_contents_location=2`, `_metadata_path=/user/app/<T>/sce_sys`,
   `_size_other_hdd=0`; `tbl_conceptinfo` as above.

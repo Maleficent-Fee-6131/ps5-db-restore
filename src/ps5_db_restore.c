@@ -503,9 +503,13 @@ static int title_in_db(sqlite3 *db, const char *tid) {
 /* schema discovery                                                    */
 /* ------------------------------------------------------------------ */
 
+#define MAX_USERS 16   /* one tbl_iconinfo_/tbl_concepticoninfo_ pair exists per local user */
+
 typedef struct {
-    char icon_tbl[3][96];  int n_icon;
-    char cicon_tbl[3][96]; int n_cicon;
+    char icon_tbl[MAX_USERS][96];
+    char cicon_tbl[MAX_USERS][96];
+    unsigned uid[MAX_USERS];   /* table suffix (decimal) = local user id */
+    int n_users;
     char group_tbl[96];
 } Schema;
 
@@ -526,10 +530,32 @@ static int collect_tables(sqlite3 *db, const char *like, char out[][96], int max
 
 static int discover_schema(sqlite3 *db, Schema *s) {
     memset(s, 0, sizeof(*s));
-    s->n_icon = collect_tables(db, "tbl_iconinfo_%", s->icon_tbl, 3);
-    if (s->n_icon != 3) { LOG("expected 3 tbl_iconinfo_* tables, found %d\n", s->n_icon); return -1; }
-    s->n_cicon = collect_tables(db, "tbl_concepticoninfo_%", s->cicon_tbl, 3);
-    if (s->n_cicon != 3) { LOG("expected 3 tbl_concepticoninfo_* tables, found %d\n", s->n_cicon); return -1; }
+    /* collect one more than supported, so a longer list is refused and not cut */
+    char names[MAX_USERS + 1][96];
+    int n = collect_tables(db, "tbl_iconinfo_%", names, MAX_USERS + 1);
+    if (n < 1 || n > MAX_USERS) { LOG("expected 1..%d tbl_iconinfo_* tables, found %d\n", MAX_USERS, n); return -1; }
+    for (int i = 0; i < n; i++) {
+        const char *suffix = names[i] + strlen("tbl_iconinfo_");
+        char *end = NULL;
+        errno = 0;
+        unsigned long long uid = strtoull(suffix, &end, 10);
+        if (*suffix < '0' || *suffix > '9' || *end || errno || uid > 0xffffffffULL) {
+            LOG("unexpected user table name %s\n", names[i]);
+            return -1;
+        }
+        s->uid[i] = (unsigned)uid;
+        snprintf(s->icon_tbl[i], sizeof(s->icon_tbl[i]), "%s", names[i]);
+        snprintf(s->cicon_tbl[i], sizeof(s->cicon_tbl[i]), "tbl_concepticoninfo_%s", suffix);
+        char *sql = sqlite3_mprintf("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=%Q", s->cicon_tbl[i]);
+        long long c = 0;
+        int q = sql ? db_scalar(db, sql, &c) : -1;
+        sqlite3_free(sql);
+        if (q != 0 || c != 1) { LOG("missing table %s\n", s->cicon_tbl[i]); return -1; }
+    }
+    long long n_concept = 0;
+    if (db_scalar(db, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'tbl_concepticoninfo_%'", &n_concept) != 0) return -1;
+    if (n_concept != n) { LOG("found %d tbl_iconinfo_* but %lld tbl_concepticoninfo_* tables\n", n, n_concept); return -1; }
+    s->n_users = n;
     char groups[8][96];
     int ng = collect_tables(db, "tbl_group_%", groups, 8);
     if (ng <= 0) { LOG("no tbl_group_* table found\n"); return -1; }
@@ -541,7 +567,8 @@ static int discover_schema(sqlite3 *db, Schema *s) {
         if (s->group_tbl[0]) break;
     }
     if (!s->group_tbl[0]) snprintf(s->group_tbl, sizeof(s->group_tbl), "%s", groups[0]);
-    LOG("schema: icon=%s,%s,%s group=%s\n", s->icon_tbl[0], s->icon_tbl[1], s->icon_tbl[2], s->group_tbl);
+    for (int i = 0; i < s->n_users; i++) LOG("schema: user %08x icon=%s\n", s->uid[i], s->icon_tbl[i]);
+    LOG("schema: users=%d group=%s\n", s->n_users, s->group_tbl);
     return 0;
 }
 
@@ -583,8 +610,10 @@ typedef struct {
     long long now;
     char nows[32], mtime_s[32];
     long long icon_ts, pic_ts;
-    long long new_access, app_u1, app_u2, app_u3, new_sync, concept_sync;
-    long long icon_idx[3];
+    long long new_access, new_sync, concept_sync;
+    int n_users;
+    unsigned uid[MAX_USERS];
+    long long icon_idx[MAX_USERS];
     long long group_idx;
 } TitleCtx;
 
@@ -771,7 +800,7 @@ static void free_ctx_titles(TitleCtx *t) {
 /* key/value sets + JSON blob builders                                 */
 /* ------------------------------------------------------------------ */
 
-#define MAXKV 130
+#define MAXKV 160
 typedef struct { char key[40]; int is_str; long long i; char *s; } KV;
 typedef struct { KV v[MAXKV]; int n; } KVS;
 
@@ -798,16 +827,18 @@ static void build_ai_kv(const TitleCtx *t, KVS *k) {
     /* Folder/exFAT and internal-SSD packages use slot 0; M.2 packages use slot 1. */
     const char *md = (t->folder || t->internal) ? "prior:internal:0" : "prior:internal:1";
     kv_i(k, "#_access_index", t->new_access);
-    kv_i(k, "#_access_index_1b651ec6", t->app_u1);
-    kv_i(k, "#_access_index_1b651ec7", t->app_u2);
-    kv_i(k, "#_access_index_1b651ec8", t->app_u3);
+    for (int i = 0; i < t->n_users; i++) {
+        snprintf(key, sizeof(key), "#_access_index_%08x", t->uid[i]);
+        kv_i(k, key, t->new_access - (t->n_users - 1) + i);
+    }
     kv_i(k, "#_contents_status", 0);
     kv_s(k, "#_ctime", t->nows);
     kv_s(k, "#_install_time", t->nows);
     kv_s(k, "#_last_access_time", t->nows);
-    kv_s(k, "#_last_access_time_1b651ec6", t->nows);
-    kv_s(k, "#_last_access_time_1b651ec7", t->nows);
-    kv_s(k, "#_last_access_time_1b651ec8", t->nows);
+    for (int i = 0; i < t->n_users; i++) {
+        snprintf(key, sizeof(key), "#_last_access_time_%08x", t->uid[i]);
+        kv_s(k, key, t->nows);
+    }
     kv_s(k, "#_mtime", t->mtime_s);
     kv_s(k, "#_promote_time", t->nows);
     kv_i(k, "#_size", (long long)t->size);
@@ -892,16 +923,18 @@ static void build_ai_kv(const TitleCtx *t, KVS *k) {
 static void build_ai_kv_ps4(const TitleCtx *t, KVS *k) {
     char key[32];
     kv_i(k, "#_access_index", t->new_access);
-    kv_i(k, "#_access_index_1b651ec6", t->app_u1);
-    kv_i(k, "#_access_index_1b651ec7", t->app_u2);
-    kv_i(k, "#_access_index_1b651ec8", t->app_u3);
+    for (int i = 0; i < t->n_users; i++) {
+        snprintf(key, sizeof(key), "#_access_index_%08x", t->uid[i]);
+        kv_i(k, key, t->new_access - (t->n_users - 1) + i);
+    }
     kv_i(k, "#_contents_status", 0);
     kv_s(k, "#_ctime", t->nows);
     kv_s(k, "#_install_time", t->nows);
     kv_s(k, "#_last_access_time", t->nows);
-    kv_s(k, "#_last_access_time_1b651ec6", t->nows);
-    kv_s(k, "#_last_access_time_1b651ec7", t->nows);
-    kv_s(k, "#_last_access_time_1b651ec8", t->nows);
+    for (int i = 0; i < t->n_users; i++) {
+        snprintf(key, sizeof(key), "#_last_access_time_%08x", t->uid[i]);
+        kv_s(k, key, t->nows);
+    }
     kv_s(k, "#_mtime", t->mtime_s);
     kv_s(k, "#_promote_time", t->nows);
     kv_i(k, "#_size", (long long)t->size);
@@ -1457,9 +1490,10 @@ static int commit_title(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, T
     {
         long long max_content = 0;
         if (db_scalar(appdb, "SELECT COALESCE(MAX(lastAccessIndex),0) FROM tbl_contentinfo", &max_content) != 0) goto rollback_app;
-        t->new_access = max_content + 3;
-        t->app_u1 = t->new_access - 2; t->app_u2 = t->new_access - 1; t->app_u3 = t->new_access;
-        for (int i = 0; i < 3; i++) {
+        t->new_access = max_content + (schema->n_users > 3 ? schema->n_users : 3);
+        t->n_users = schema->n_users;
+        memcpy(t->uid, schema->uid, sizeof(t->uid));
+        for (int i = 0; i < schema->n_users; i++) {
             char *sql = sqlite3_mprintf("SELECT COALESCE(MAX(lastAccessIndex),0) FROM %s", schema->icon_tbl[i]);
             long long mx = 0;
             int q = sql ? db_scalar(appdb, sql, &mx) : -1;
@@ -1482,7 +1516,7 @@ static int commit_title(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, T
 
         if (db_exec_owned(appdb, sqlite3_mprintf("DELETE FROM tbl_contentinfo WHERE titleId=%Q", t->tid)) != 0) goto rollback_app;
         if (db_exec_owned(appdb, sqlite3_mprintf("DELETE FROM tbl_conceptmetadata WHERE localConceptId=%Q", t->local_concept_id)) != 0) goto rollback_app;
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < schema->n_users; i++) {
             if (db_exec_owned(appdb, sqlite3_mprintf("DELETE FROM %s WHERE titleId=%Q", schema->icon_tbl[i], t->tid)) != 0) goto rollback_app;
             if (db_exec_owned(appdb, sqlite3_mprintf("DELETE FROM %s WHERE localConceptId=%Q", schema->cicon_tbl[i], t->local_concept_id)) != 0) goto rollback_app;
         }
@@ -1524,7 +1558,7 @@ static int commit_title(sqlite3 *appdb, sqlite3 *infodb, const Schema *schema, T
                     t->nows, t->nows, cf_json)) != 0) goto rollback_app;
         }
 
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < schema->n_users; i++) {
             if (t->ps4) {
                 if (db_exec_owned(appdb, sqlite3_mprintf(SQL_ICONINFO_PS4,
                         schema->icon_tbl[i], t->tid, t->title, t->local_concept_id, t->concept_id, t->nows, t->icon_idx[i],
