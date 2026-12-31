@@ -2,11 +2,13 @@
 
 All notable changes to `ps5-db-restore` are documented here.
 
-## [Unreleased]
+## [v0.4.0] - 2026-12-31
 
-- Search the internal SSD as well as the M.2 for fPKG packages: `/user/app/<TITLE>/app.pkg`
-  (PS5 and PS4) is now scanned before `/mnt/ext1/user/app/<TITLE>/app.pkg`. Useful after a database
-  rebuild or cache clear when the package still exists on the internal SSD.
+PS5 DB Restore now also searches the **internal SSD** for fPKG games: it checks
+`/user/app/<TITLE>/app.pkg` (PS5 and PS4) before the M.2 under `/mnt/ext1/user/app/<TITLE>/app.pkg`.
+This is useful after a database rebuild or cache clear when the package still exists on the
+internal SSD.
+
 - Internal-SSD packages write the internal package pattern: `contentLocation=0`,
   `metaDataPath=/user/appmeta/<TITLE>`, appinfo slot `prior:internal:0`,
   `_org_path=/user/app/<TITLE>`, `_m2_device_id=0`, `sizeOtherHdd`/`_size_other_hdd=0`,
@@ -14,10 +16,18 @@ All notable changes to `ps5-db-restore` are documented here.
   drives, the internal copy wins; titles already in `app.db` are skipped.
 - `/user/app` folders used only by folder/exFAT registrations (no `app.pkg`) and legacy read-only
   `nullfs` aliases are skipped by the internal package scan.
-- A user reported that the internal SSD fPKG restore works on PS5 firmware **13.60**. The
-  project's own FW 14.42 tests have not covered this new path yet.
 - Sony's Rebuild Database can erase the internal game files; if `app.pkg` is gone it cannot be
   restored.
+
+**Hardware report:** A user reported that the internal SSD fPKG restore works on PS5 firmware
+**13.60**. The project's own FW 14.42 tests cover the v0.3.0 paths (folder and exFAT restores,
+invalid allowlist rejection, repeat scan and both database integrity checks); the new internal-SSD
+path has not been covered by the project's own 14.42 tests yet.
+
+Back up both databases independently before use. The tool writes to system databases.
+
+Prebuilt ELF: `dist/ps5_db_restore.elf` (3,972,272 bytes, SHA-256
+`dd98d5e34e2063633f2eff862ebca0a0e1a545019bbf3eb4849763eee9ac2dda`).
 
 ## [v0.3.0] - 2026-12-30
 

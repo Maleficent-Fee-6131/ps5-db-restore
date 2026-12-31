@@ -8,11 +8,9 @@ A *payload* is a small program you run on the console. This one reads game infor
 
 [Download the ELF](dist/ps5_db_restore.elf?raw=true) · [Before you start](#before-you-start) · [Read the results](#read-the-results) · [Technical reference](docs/technical-reference.md)
 
-## v0.3.0 on firmware 14.42
+## v0.4.0: internal SSD search
 
-The tester restored a folder game and an exFAT image. A repeat scan made no further changes. Both database checks passed. M.2 package restores and game launches remain unverified for this build. [Full test scope and checksum](CHANGELOG.md)
-
-**Unreleased (source):** The source now also looks for fPKG games on the internal SSD (`/user/app/<TITLE>/app.pkg`). A user reported that this internal-SSD restore works on PS5 firmware **13.60**. The project's own FW 14.42 test has not covered this path yet.
+PS5 DB Restore now also searches the **internal SSD** for fPKG games (`/user/app/<TITLE>/app.pkg`) as well as the M.2 (`/mnt/ext1/user/app/`). A user reported that this internal-SSD restore works on PS5 firmware **13.60**. The project's own tests on FW 14.42 cover the v0.3.0 paths (folder/exFAT restores, invalid allowlist rejection, repeat scan and both database checks); the new internal-SSD path has not been covered by the project's own 14.42 tests yet. [Full test scope and checksum](CHANGELOG.md)
 
 ## Will this help me?
 
