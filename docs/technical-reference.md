@@ -118,11 +118,12 @@ kernel log ring buffer drops lines quickly).
   (`/mnt/ext0/user/app`) package installs are not scanned.
 - **Sony's Rebuild Database can erase internal-storage game data.** If `/user/app/<T>/app.pkg` is
   gone, the package scan cannot restore that title; the original game data is required.
-- No guarantee for other firmware versions / table schemas. The startup code supports PS5 FW
-  14.00-14.42 (including 14.10); optional database columns missing on another firmware are skipped
-  and the appinfo tables are checked before writing. The project's own hardware tests are on FW
-  14.42, plus a user report on 13.60; **FW 14.10 support is included but untested.** The running
-  firmware version is written to the run log at startup.
+- No guarantee for other firmware versions / table schemas. v0.6.0 targets the official PS5 FW
+  range **13.60-14.42** (13.60, 14.00, 14.10, 14.20, 14.22, 14.23, 14.40, 14.42), marked
+  **untested** across the full range. Optional database columns missing on another firmware are
+  skipped, the appinfo tables are checked before writing, and the payload aborts before changes on
+  firmware outside that range. The running firmware version and its support status are written to
+  the run log at startup. Other database layouts remain unconfirmed.
 - Folder/exFAT `size` is the summed file size of the source (estimate for storage statistics);
   `pprAttribute3/4` use the `attribute3/4 << 16` convention of the verified fPKG rows.
 - Folder/exFAT entries use the same 113-key AppInfo / 56-field ConceptInfo layout as the verified
@@ -141,12 +142,29 @@ kernel log ring buffer drops lines quickly).
 
 ---
 
+## Supported firmware
+
+v0.6.0 targets every official PS5 system software version from **13.60 through 14.42**:
+
+| Firmware | Status |
+|---|---|
+| 13.60 | User reported a working restore (older build); included in v0.6.0, marked untested |
+| 14.00 | Supported by CRT/runtime detection; untested |
+| 14.10 | v0.5.0 user log: scan OK with 1 local user and 2 internal SSD packages (all already registered, no restore needed); included in v0.6.0, untested for writes |
+| 14.20, 14.22, 14.23, 14.40 | Supported by CRT/runtime detection; untested |
+| 14.42 | Project hardware-tested |
+
+The full v0.6.0 range is marked **untested**. Each version in the list has an explicit kernel-offset
+case in the linked CRT; the payload also checks the running version at startup and aborts before
+database changes outside 13.60-14.42.
+
+---
+
 ## Requirements
 
 1. **Jailbroken PS5** with payload execution (payload loader such as Payload Manager `pldmgr` /
-   `elfldr` / ElNino+autoloader) on a firmware with a compatible schema. Tested target **FW 14.42**;
-   the startup code also knows FW 14.00-14.42 including **14.10 (support included, untested)**,
-   and a user reported success on 13.60.
+   `elfldr` / ElNino+autoloader). Supported official firmware range **13.60-14.42 (marked
+   untested)**; project-tested target **FW 14.42**, with user reports/logs on 13.60 and 14.10.
 2. **Kernel patch** for fPKG launching (`kstuff` / `kstuff-ng`, tested with
    `kstuff-ng 1.06.3` / `ElKerninoStuff 0.1.8`).
 3. **For folder and exFAT-image titles:** a mounter that handles `/user/app/<TITLE>/mount.lnk`

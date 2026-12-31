@@ -2,6 +2,32 @@
 
 All notable changes to `ps5-db-restore` are documented here.
 
+## [v0.6.0] - 2026-12-31
+
+PS5 DB Restore v0.6.0 targets every official PS5 system software version from 13.60 through 14.42.
+Full-range support is marked **untested**.
+
+- **Firmware range 13.60-14.42:** 13.60, 14.00, 14.10, 14.20, 14.22, 14.23, 14.40 and 14.42 are
+  covered by explicit kernel-offset cases in the linked CRT. The payload checks the running
+  firmware at startup and aborts before changes outside 13.60-14.42.
+- Database compatibility remains runtime-discovered: 1-16 local user tables and their IDs, optional
+  columns skipped when absent, required columns and the `tbl_appinfo` / `tbl_conceptinfo` columns
+  checked. Group-table discovery now also supports up to 16 tables.
+- Firmware log line includes the range check, e.g.
+  `firmware 14.10 (0x14100003) - supported (13.60-14.42)`.
+- Updated retail PS5 packages with the patch bits `0x40100000` are still skipped in this release;
+  PR #4 remains deferred.
+
+**Hardware status (full range marked untested):** project hardware tests are on FW 14.42. A user
+reported a working restore on 13.60 (older build). A user log on 14.10 (v0.5.0) confirms a correct
+scan with 1 local user and 2 internal SSD packages (all already registered, no restore needed).
+14.00, 14.20, 14.22, 14.23 and 14.40 have no reports yet.
+
+Back up both databases independently before use. The tool writes to system databases.
+
+Prebuilt ELF: `dist/ps5_db_restore.elf` (3,972,440 bytes, SHA-256
+`ad6d87e4dd3644891695aea0ad340603cdeb0af8e2540058b0fd77fdb5d7776b`).
+
 ## [v0.5.0] - 2026-12-31
 
 PS5 DB Restore v0.5.0 supports any number of local user profiles from 1 to 16 and adapts its

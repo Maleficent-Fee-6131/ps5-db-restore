@@ -475,6 +475,25 @@ static int table_has_column(sqlite3 *db, const char *schema, const char *table, 
     return sqlite3_table_column_metadata(db, schema, table, col, NULL, NULL, NULL, NULL, NULL) == SQLITE_OK;
 }
 
+/* Official PS5 system software versions from 13.60 through 14.42. The CRT linked into the
+ * payload has the matching kernel offsets for each of these; keep this list in sync with the
+ * CRT's __kernel_init switch. */
+static int firmware_supported(uint32_t fw) {
+    switch (fw & 0xffff0000u) {
+    case 0x13600000u: /* 13.60 */
+    case 0x14000000u: /* 14.00 */
+    case 0x14100000u: /* 14.10 */
+    case 0x14200000u: /* 14.20 */
+    case 0x14220000u: /* 14.22 */
+    case 0x14230000u: /* 14.23 */
+    case 0x14400000u: /* 14.40 */
+    case 0x14420000u: /* 14.42 */
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 static int db_integrity(sqlite3 *db, const char *pragma, char out[64]) {
     sqlite3_stmt *st = NULL;
     snprintf(out, 64, "(no result)");
@@ -560,9 +579,9 @@ static int discover_schema(sqlite3 *db, Schema *s) {
     if (db_scalar(db, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'tbl_concepticoninfo_%'", &n_concept) != 0) return -1;
     if (n_concept != n) { LOG("found %d tbl_iconinfo_* but %lld tbl_concepticoninfo_* tables\n", n, n_concept); return -1; }
     s->n_users = n;
-    char groups[8][96];
-    int ng = collect_tables(db, "tbl_group_%", groups, 8);
-    if (ng <= 0) { LOG("no tbl_group_* table found\n"); return -1; }
+    char groups[MAX_USERS + 1][96];
+    int ng = collect_tables(db, "tbl_group_%", groups, MAX_USERS + 1);
+    if (ng <= 0 || ng > MAX_USERS) { LOG("expected 1..%d tbl_group_* tables, found %d\n", MAX_USERS, ng); return -1; }
     for (int i = 0; i < ng; i++) {
         char *sql = sqlite3_mprintf("SELECT count(*) FROM \"%s\" WHERE groupName='MyHome'", groups[i]);
         long long c = -1;
@@ -2383,7 +2402,14 @@ int main(void) {
         uint32_t fw = kernel_get_fw_version();
         unsigned major = (((fw >> 28) & 0xf) * 10) + ((fw >> 24) & 0xf);
         unsigned minor = (((fw >> 20) & 0xf) * 10) + ((fw >> 16) & 0xf);
-        LOG("ps5-db-restore: firmware %u.%02u (0x%08x)\n", major, minor, (unsigned)fw);
+        int supported = firmware_supported(fw);
+        LOG("ps5-db-restore: firmware %u.%02u (0x%08x) - %s\n", major, minor, (unsigned)fw,
+            supported ? "supported (13.60-14.42)" : "UNSUPPORTED");
+        if (!supported) {
+            LOG("unsupported firmware; supported range is 13.60-14.42 - aborting before changes\n");
+            if (g_logf) fclose(g_logf);
+            return 1;
+        }
     }
     if (load_allowlist() != 0) {
         LOG("Cannot use title list (empty, malformed, too long or unreadable); aborting before changes\n");

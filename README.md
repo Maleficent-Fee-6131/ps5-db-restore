@@ -8,11 +8,13 @@ A *payload* is a small program you run on the console. This one reads game infor
 
 [Download the ELF](dist/ps5_db_restore.elf?raw=true) · [Before you start](#before-you-start) · [Read the results](#read-the-results) · [Technical reference](docs/technical-reference.md)
 
-## v0.5.0: multi-user support and FW 14.10 support (untested)
+## v0.6.0: firmware 13.60-14.42 support (untested)
 
-PS5 DB Restore now supports **1-16 local user profiles** instead of assuming exactly 3. Database writes adapt to the columns present on the running firmware, and the run log reports the firmware version and detected user tables. The **internal SSD search** from v0.4.0 and folder/exFAT/package restores remain included.
+PS5 DB Restore now targets **every official PS5 system software version from 13.60 through 14.42**: 13.60, 14.00, 14.10, 14.20, 14.22, 14.23, 14.40 and 14.42. The startup code has the kernel offsets for all eight versions, user tables/IDs and database columns are discovered at runtime, and the full range is marked **untested**.
 
-**Hardware status:** The multi-user change was tested by its contributor on PS5 firmware **13.60** with 2 users. The project's own console is on FW 14.42. Firmware **14.10 support is included as untested**: the startup code and schema-adaptive writer cover it, but there is no hardware test on 14.10 yet. [Full test scope and checksum](CHANGELOG.md)
+The payload still includes the **internal SSD search** from v0.4.0, **1-16 local user profiles**, schema-adaptive database writes, firmware logging and folder/exFAT/package restores.
+
+**Hardware/report status:** The project's own hardware tests are on FW **14.42**. A user reported a working restore on FW **13.60**, and a user log on FW **14.10** shows a correct scan with 1 local user and 2 internal SSD packages (all already registered, so no restore was needed). FW **14.00, 14.20, 14.22, 14.23 and 14.40** have no reports yet. Treat full-range support as untested. [Full test scope and checksum](CHANGELOG.md)
 
 ## Will this help me?
 
@@ -39,7 +41,7 @@ Standalone updates, DLC and PS4 folder or image games are excluded. Folder and i
 > [!WARNING]
 > Running the payload starts the scan and can change system databases immediately. There is no preview or automatic undo. Keep an independent backup before running it.
 
-1. Check the [requirements](docs/technical-reference.md#requirements). You need a PS5 capable of running ELF payloads. The project reports tests on firmware **14.42**, and contributors reported success on firmware **13.60**. Firmware **14.10 support is included as untested**. Compatibility with other database layouts is unconfirmed.
+1. Check the [requirements](docs/technical-reference.md#requirements). You need a PS5 capable of running ELF payloads. Supported official firmware range: **13.60-14.42 (marked untested)**. The project tested on **14.42**; reports/logs exist for **13.60** and **14.10**. Compatibility with other database layouts is unconfirmed.
 2. Close running games, connect the drive containing the original files and make sure there is free space for backups and metadata.
 3. **Optional:** To limit the run, create `/data/ps5upload/ps5_db_restore_titles.txt` **before** starting. Enter one exact title ID per line, for example `PPSA21567`.
 
