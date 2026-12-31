@@ -2,24 +2,35 @@
 
 All notable changes to `ps5-db-restore` are documented here.
 
-## [Unreleased]
+## [v0.5.0] - 2026-12-31
+
+PS5 DB Restore v0.5.0 supports any number of local user profiles from 1 to 16 and adapts its
+database writes to the columns the running firmware has. The internal SSD search and existing
+restore paths remain unchanged.
 
 - Support 1-16 local user profiles instead of assuming exactly 3: the user ID is read from the
-  per-user `tbl_iconinfo_<uid>` / `tbl_concepticoninfo_<uid>` tables and used in the AppInfo keys
-  (fixes "expected 3 tbl_iconinfo_* tables" / "Unexpected database layout", issue #2; contributed
-  in PR #3 by gi11es, tested on FW 13.60 with 2 users).
-- Accept PS5 packages with the patch bits `0x40100000` (updated retail games whose full package
-  keeps those bits) and log the flags instead of skipping them (contributed in PR #4 by gi11es,
-  tested on FW 13.60 with 16 updated games; launch of those games is not verified).
+  per-user `tbl_iconinfo_<uid>` / `tbl_concepticoninfo_<uid>` tables and used in the AppInfo keys.
+  Fixes "expected 3 tbl_iconinfo_* tables" / "Unexpected database layout" (issue #2; PR #3 by
+  gi11es, tested on FW 13.60 with 2 users).
 - Adapt database row inserts to the columns the running firmware actually has: missing optional
   columns are skipped instead of failing the title; required columns and the `tbl_appinfo` /
   `tbl_conceptinfo` columns are checked with clear log messages.
 - Log the running firmware version and detected user tables at startup.
-- Target FW 14.10 compatibility: the build's CRT already handles FW 14.00-14.42 (including
-  14.10); no project hardware test on 14.10 yet.
-- Project console check on FW 14.42 (3 users): 4 newly detected M.2 retail packages with the
-  update-merged flags were restored with the adapted column writer (`RESTORED (m2-pkg) db=ok/ok`,
-  `failed=0`); a repeat run restored nothing. Launch of those titles was not tested.
+- **FW 14.10 preparation:** the build's CRT already handles FW 14.00-14.42 including 14.10, and
+  the schema-adaptive writer avoids failures from optional column differences. There is no
+  project hardware test on 14.10 yet.
+- Updated retail PS5 packages with the patch bits `0x40100000` are still skipped in this release;
+  PR #4 is deferred for separate testing.
+
+**Hardware report:** The multi-user change was tested by its contributor on FW 13.60 (2 users).
+The project console on FW 14.42 confirmed the firmware/schema logging and a clean repeat scan; the
+adaptive row writer was exercised there during development. FW 14.10 has not been tested by the
+project yet.
+
+Back up both databases independently before use. The tool writes to system databases.
+
+Prebuilt ELF: `dist/ps5_db_restore.elf` (3,972,440 bytes, SHA-256
+`b3ee746d3f2f3a464448c93bce41e55ed20f593cd64712038dd323070e958eb9`).
 
 ## [v0.4.0] - 2026-12-31
 
