@@ -121,8 +121,8 @@ kernel log ring buffer drops lines quickly).
 - No guarantee for other firmware versions / table schemas. The startup code supports PS5 FW
   14.00-14.42 (including 14.10); optional database columns missing on another firmware are skipped
   and the appinfo tables are checked before writing. The project's own hardware tests are on FW
-  14.42, plus a user report on 13.60; **FW 14.10 has not been tested by the project yet.** The
-  running firmware version is written to the run log at startup.
+  14.42, plus a user report on 13.60; **FW 14.10 support is included but untested.** The running
+  firmware version is written to the run log at startup.
 - Folder/exFAT `size` is the summed file size of the source (estimate for storage statistics);
   `pprAttribute3/4` use the `attribute3/4 << 16` convention of the verified fPKG rows.
 - Folder/exFAT entries use the same 113-key AppInfo / 56-field ConceptInfo layout as the verified
@@ -145,7 +145,7 @@ kernel log ring buffer drops lines quickly).
 
 1. **Jailbroken PS5** with payload execution (payload loader such as Payload Manager `pldmgr` /
    `elfldr` / ElNino+autoloader) on a firmware with a compatible schema. Tested target **FW 14.42**;
-   the startup code also knows FW 14.00-14.42 including **14.10** (not yet tested by the project),
+   the startup code also knows FW 14.00-14.42 including **14.10 (support included, untested)**,
    and a user reported success on 13.60.
 2. **Kernel patch** for fPKG launching (`kstuff` / `kstuff-ng`, tested with
    `kstuff-ng 1.06.3` / `ElKerninoStuff 0.1.8`).

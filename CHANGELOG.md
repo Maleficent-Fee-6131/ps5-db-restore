@@ -16,16 +16,16 @@ restore paths remain unchanged.
   columns are skipped instead of failing the title; required columns and the `tbl_appinfo` /
   `tbl_conceptinfo` columns are checked with clear log messages.
 - Log the running firmware version and detected user tables at startup.
-- **FW 14.10 preparation:** the build's CRT already handles FW 14.00-14.42 including 14.10, and
-  the schema-adaptive writer avoids failures from optional column differences. There is no
-  project hardware test on 14.10 yet.
+- **FW 14.10 support (untested):** the build's CRT already handles FW 14.00-14.42 including
+  14.10, and the schema-adaptive writer avoids failures from optional column differences. There
+  is no project hardware test on 14.10 yet.
 - Updated retail PS5 packages with the patch bits `0x40100000` are still skipped in this release;
   PR #4 is deferred for separate testing.
 
 **Hardware report:** The multi-user change was tested by its contributor on FW 13.60 (2 users).
 The project console on FW 14.42 confirmed the firmware/schema logging and a clean repeat scan; the
-adaptive row writer was exercised there during development. FW 14.10 has not been tested by the
-project yet.
+adaptive row writer was exercised there during development. FW 14.10 support is included but
+untested.
 
 Back up both databases independently before use. The tool writes to system databases.
 

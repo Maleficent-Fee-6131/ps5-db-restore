@@ -8,11 +8,11 @@ A *payload* is a small program you run on the console. This one reads game infor
 
 [Download the ELF](dist/ps5_db_restore.elf?raw=true) · [Before you start](#before-you-start) · [Read the results](#read-the-results) · [Technical reference](docs/technical-reference.md)
 
-## v0.5.0: multi-user support and FW 14.10 preparation
+## v0.5.0: multi-user support and FW 14.10 support (untested)
 
 PS5 DB Restore now supports **1-16 local user profiles** instead of assuming exactly 3. Database writes adapt to the columns present on the running firmware, and the run log reports the firmware version and detected user tables. The **internal SSD search** from v0.4.0 and folder/exFAT/package restores remain included.
 
-**Hardware status:** The multi-user change was tested by its contributor on PS5 firmware **13.60** with 2 users. The project's own console is on FW 14.42. Firmware **14.10** is supported by the build's startup code and the schema-adaptive writer, but has not yet been tested on hardware by the project. [Full test scope and checksum](CHANGELOG.md)
+**Hardware status:** The multi-user change was tested by its contributor on PS5 firmware **13.60** with 2 users. The project's own console is on FW 14.42. Firmware **14.10 support is included as untested**: the startup code and schema-adaptive writer cover it, but there is no hardware test on 14.10 yet. [Full test scope and checksum](CHANGELOG.md)
 
 ## Will this help me?
 
@@ -39,7 +39,7 @@ Standalone updates, DLC and PS4 folder or image games are excluded. Folder and i
 > [!WARNING]
 > Running the payload starts the scan and can change system databases immediately. There is no preview or automatic undo. Keep an independent backup before running it.
 
-1. Check the [requirements](docs/technical-reference.md#requirements). You need a PS5 capable of running ELF payloads. The project reports tests on firmware **14.42**, and contributors reported success on firmware **13.60**. Firmware **14.10** is supported by the build and schema-adaptive writer but is not yet project-tested. Compatibility with other database layouts is unconfirmed.
+1. Check the [requirements](docs/technical-reference.md#requirements). You need a PS5 capable of running ELF payloads. The project reports tests on firmware **14.42**, and contributors reported success on firmware **13.60**. Firmware **14.10 support is included as untested**. Compatibility with other database layouts is unconfirmed.
 2. Close running games, connect the drive containing the original files and make sure there is free space for backups and metadata.
 3. **Optional:** To limit the run, create `/data/ps5upload/ps5_db_restore_titles.txt` **before** starting. Enter one exact title ID per line, for example `PPSA21567`.
 
